@@ -211,7 +211,7 @@ func _run() -> void:
 	_mouse(builder, Vector2i(0, -3), MOUSE_BUTTON_LEFT, false)
 	assert(builder.parts[-1].type == "rivet")
 	builder._deploy()
-	assert(launches.size() == 1 and launches[0] == builder.parts, builder.status)
+	assert(launches.size() == 1 and launches[0] == builder._packed_design(), builder.status)
 
 	# The two stepped pads from the reported case can be fitted in symmetry mode.
 	builder.parts = [
@@ -401,6 +401,20 @@ func _exercise_wedge_infill(builder: Control) -> void:
 	assert(builder.parts == [pane] and not pane.has("cutouts"))
 
 func _exercise_circle(builder: Control) -> void:
+	# A row whose left boundary is negative used to stall validation and drawing.
+	# Compare the span search with the independent per-cell occupancy check.
+	for kind in [MODULES.CIRCLE_HULL, MODULES.LEGACY_CIRCLE_HULL]:
+		for origin_x in [-20, -4, 0]:
+			for diameter in [1, 6, 7, 8, 13, 24]:
+				var part := {"type":kind, "fine_grid":true, "x":origin_x, "y":-10, "width":diameter, "height":diameter, "rotation":0}
+				var area := MODULES.footprint(part)
+				if diameter > 1:
+					MODULES.remove_block(part, area.position + area.size / 2)
+				var rows := MODULES.occupied_rows(part)
+				for y in range(area.position.y, area.end.y):
+					for x in range(area.position.x, area.end.x):
+						var in_span: bool = rows.get(y, []).any(func(span: Vector2i) -> bool: return span.x <= x and x < span.y)
+						assert(in_span == MODULES.occupies(part, Vector2i(x, y)))
 	builder.parts = []
 	builder.palette_buttons.retro_plain.pressed.emit()
 	assert(not builder.circle_button.disabled)
@@ -454,6 +468,19 @@ func _exercise_circle(builder: Control) -> void:
 	assert(restored.size() == 1 and restored[0].type == MODULES.CIRCLE_HULL)
 	assert(MODULES.footprint(restored[0]) == MODULES.footprint(circle) and restored[0].cutouts == circle.cutouts)
 	assert(MODULES.validate(restored, false, false) == "")
+
+	builder.parts = []
+	var left_anchor := Vector2i(-12, -8)
+	_mouse(builder, left_anchor, MOUSE_BUTTON_LEFT, true)
+	_motion(builder, left_anchor + Vector2i(6, 0))
+	await process_frame
+	_mouse(builder, left_anchor + Vector2i(6, 0), MOUSE_BUTTON_LEFT, false)
+	assert(MODULES.footprint(builder.parts[0]) == Rect2i(left_anchor, Vector2i(7, 7)))
+	_mouse(builder, left_anchor + Vector2i(6, 3), MOUSE_BUTTON_LEFT, true, true)
+	_motion(builder, left_anchor + Vector2i(8, 3))
+	await process_frame
+	_mouse(builder, left_anchor + Vector2i(8, 3), MOUSE_BUTTON_LEFT, false, true)
+	assert(MODULES.footprint(builder.parts[0]) == Rect2i(left_anchor, Vector2i(9, 9)))
 	await process_frame
 	builder._toggle_view()
 	assert(builder.circle_button.disabled)

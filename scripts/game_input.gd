@@ -6,6 +6,7 @@ const TRACKPAD_PIXELS_PER_ZOOM_STEP := 32.0
 
 var game
 var drag_trigger: InputEvent
+var fire_trigger: InputEvent
 var last_pointer := Vector2.INF
 
 func _init(owner) -> void:
@@ -51,7 +52,7 @@ func _input(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.pressed and not game.hyperjump_context_button.get_global_rect().has_point(event.position):
 			game._close_hyperjump_chart()
 	if game.radial_menu_open:
-		var select := BINDINGS.pressed(event, "flight_select")
+		var select := BINDINGS.pressed(event, "manual_fire" if game.manual_flight else "flight_select")
 		if back or select or BINDINGS.pressed(event, "flight_order") or BINDINGS.pressed(event, "flight_queue") or BINDINGS.pressed(event, "flight_radial"):
 			var position := _pointer(event)
 			var distance: float = position.distance_to(game.radial_menu_position)
@@ -98,7 +99,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if not (event is InputEventKey or event is InputEventMouseButton) or not event.is_pressed() or event.is_echo():
 		return
-	if BINDINGS.pressed(event, "recenter") or BINDINGS.pressed(event, "boost_recenter"):
+	if BINDINGS.pressed(event, "flight_toggle_manual"):
+		game._toggle_flight_mode()
+	elif BINDINGS.pressed(event, "recenter") or BINDINGS.pressed(event, "boost_recenter"):
 		game._center_camera_on_selection()
 	elif BINDINGS.pressed(event, "cycle_target"):
 		game._cycle_target()
@@ -127,6 +130,7 @@ func _handle_pointer_action(event: InputEvent) -> void:
 	elif BINDINGS.pressed(event, "flight_pan_drag"):
 		game.camera_dragging = true
 		game.rts_dragging = false
+		stop_manual_fire()
 		game.firing = false
 		drag_trigger = event
 	elif order or queue:
@@ -134,22 +138,27 @@ func _handle_pointer_action(event: InputEvent) -> void:
 		if system_index >= 0:
 			game._show_hyperjump_context(system_index, position)
 		elif game.hyperjump_time < 0.0:
-			if game.sustained_boost_enabled and not game.selected_fleet.is_empty():
+			if game.sustained_boost_enabled and (game.manual_flight or not game.selected_fleet.is_empty()):
 				game._steer_sustained_boost(position)
 			elif not game.selected_fleet.is_empty():
 				game._rts_issue_order(position, queue)
 			else:
 				game._select_target_at(game._screen_to_world(position, false))
 	elif BINDINGS.pressed(event, "flight_radial"):
-		if game.selected_fleet.is_empty():
+		if not game.manual_flight and game.selected_fleet.is_empty():
 			game._show_order_notice("Select a ship first.")
 		else:
 			var margin: Vector2 = Vector2.ONE * (game.RADIAL_MENU_RADIUS + 4.0)
 			game.radial_menu_position = position.clamp(margin, (game.get_viewport_rect().size - margin).max(margin))
 			game.radial_menu_open = true
 			game.rts_dragging = false
+			stop_manual_fire()
 			game.firing = false
-	elif BINDINGS.pressed(event, "flight_select"):
+	elif game.manual_flight and BINDINGS.pressed(event, "manual_fire"):
+		if game._manual_controls_available() and not game.simulation_clock.paused:
+			game.rts_attack_active = false
+			fire_trigger = event
+	elif not game.manual_flight and BINDINGS.pressed(event, "flight_select"):
 		if not game.camera_dragging:
 			game.rts_dragging = true
 			game.rts_drag_start = position
@@ -159,6 +168,11 @@ func _handle_pointer_action(event: InputEvent) -> void:
 		return
 	game.get_viewport().set_input_as_handled()
 	game._queue_flight_redraw()
+
+func stop_manual_fire() -> void:
+	if fire_trigger != null:
+		fire_trigger = null
+		game.firing = false
 
 func _zoom_camera(factor: float, focus: Vector2) -> void:
 	game.camera_zoom_target = clampf(game.camera_zoom_target * factor, game._minimum_camera_zoom(), game._maximum_camera_zoom())

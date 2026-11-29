@@ -25,6 +25,7 @@ class ExhaustParticle:
 
 const COMBAT_CONTROLLER := preload("res://scripts/combat_controller.gd")
 const MINING_CONTROLLER := preload("res://scripts/mining_controller.gd")
+const MINING_EFFECTS := preload("res://scripts/mining_effects.gd")
 const GAME_INPUT := preload("res://scripts/game_input.gd")
 const GAME_HUD := preload("res://scripts/game_hud.gd")
 const DEBUG_TUNING := preload("res://scripts/debug_tuning.gd")
@@ -33,6 +34,7 @@ const FLIGHT_NAVIGATION := preload("res://scripts/flight_navigation.gd")
 const FLEET_AVOIDANCE := preload("res://scripts/ships/fleet_avoidance.gd")
 const PROJECTILE_GEOMETRY := preload("res://scripts/projectile_geometry.gd")
 const ASTEROID_FACTORY := preload("res://scripts/asteroid_factory.gd")
+const ASTEROID_INDEX := preload("res://scripts/asteroid_index.gd")
 const ROCKET_PROJECTILE := preload("res://scripts/rocket_projectile.gd")
 const SOLAR_SYSTEM := preload("res://scripts/solar_system.gd")
 const GALAXY := preload("res://scripts/galaxy_generator.gd")
@@ -51,6 +53,7 @@ const SHIP_SUNLIGHT := preload("res://scripts/ship_sunlight.gdshader")
 const SHIP_RELIEF := preload("res://scripts/ship_relief.gd")
 const FLEET_COLLISION_LAYER := 1
 const FLEET_COLLISION_MARGIN := 0.5
+const FLEET_COLLISION_RESTITUTION := 0.15
 const SHIELD_MARGIN := 26.0
 const SHIELD_IMPACT_DURATION := 0.36
 const ASTEROID_IMPACT_INDEX := -2
@@ -85,7 +88,8 @@ const EXHAUST_SPARK_HOT := Color("ffe2a6")
 const EXHAUST_SPARK_COOL := Color("ff8530")
 const CAMERA_ZOOM_STEP := 1.28
 const CAMERA_PAN_SPEED := 700.0
-const CAMERA_MAX_SHIP_SCREEN_FRACTION := 0.25
+const CAMERA_START_SHIP_SCREEN_FRACTION := 0.25
+const CAMERA_MAX_SHIP_SCREEN_FRACTION := 1.30
 const MAP_LABEL_ZOOM := 0.004
 # Keep every star name visible until systems are packed closer than this on screen.
 const ALL_STAR_NAMES_SEPARATION := 70.0
@@ -103,7 +107,8 @@ const BOOST_ARRIVAL_SPEED := 5.0
 const THROTTLE_RAMP := 2.2
 const MACHINE_GUN_FLASH_DURATION := 0.06
 const CRUISER_LASER_COLOR := Color("65ffc2")
-const CRUISER_LASER_SPEED := 1700.0
+const LASER_PROJECTILE_SPEED := 4000.0
+const CRUISER_LASER_SPEED := 5100.0
 const CRUISER_LASER_DAMAGE := 4.0
 const CRUISER_TURRET_TURN_SPEED := 3.2
 const CRUISER_BARREL_RECOIL_DURATION := 0.09
@@ -147,6 +152,15 @@ const FLEET_ORDER_PANEL := preload("res://scripts/fleet_order_panel.gd")
 var order_controller := SHIP_ORDER_CONTROLLER.new()
 var active_order_hold := false
 var autonomous_mining_target := false
+var flight_hud_panel: PanelContainer
+var flight_telemetry_panel: PanelContainer
+var credits_label: Label
+var speed_label: Label
+var shield_readout: Dictionary
+var hull_readout: Dictionary
+var weapon_label: Label
+var debug_speed_label: Label
+var debug_turn_label: Label
 var order_status_label: Label
 var order_notice_until_usec := 0
 var fleet_order_list_dirty := false
@@ -201,6 +215,7 @@ var boost_destination_active := false
 var boost_destination := Vector2.ZERO
 var boost_decelerating := false
 var hyperjump_context_button: Button
+var hyperjump_context_anchor := Vector2.ZERO
 var hyperjump_context_destination := -1
 var hyperjump_arrival_until := 0.0
 var hyperjump_time := -1.0
@@ -244,6 +259,7 @@ var debug_previous_process_mode := PROCESS_MODE_INHERIT
 var world_size := Vector2.ZERO
 # Temporary steering waypoints; order destinations remain unchanged.
 var fleet_detours := {}
+var active_group_avoidance := false
 var galaxy_origin := PackedFloat64Array([0.0, 0.0])
 var world_origin: Vector2:
 	get: return Vector2(galaxy_origin[0], galaxy_origin[1])
@@ -275,6 +291,7 @@ var cached_hull_shapes: Array[PackedVector2Array] = []
 var cached_tiled_hull: ArrayMesh
 var cached_window_context: Dictionary = {}
 var cached_ship_decorations: Array = []
+var cached_ship_light_art: Array[Dictionary] = []
 var player_shield_glow_count := 0
 var cached_armour_borders: Dictionary = {}
 var has_flight_controls := false
@@ -313,6 +330,7 @@ var rate_sample_seconds := 0.0
 var achieved_rate := 0.0
 var changed_physics_cadence := false
 var asteroids: Array[Dictionary] = []
+var asteroid_index := ASTEROID_INDEX.new()
 var selected_asteroid := -1
 var mining_asteroid := -1
 var mining := false
@@ -327,6 +345,8 @@ var camera_following := true
 var camera_ship_index := 0
 var camera_dragging := false
 var debug_shortcut_button: Button
+var flight_mode_button: Button
+var manual_flight := false
 var graphics_quality := 2
 var frame_cap := 0
 var vsync_enabled := false
@@ -334,6 +354,7 @@ var graphics_settings_path := "user://graphics_settings.cfg"
 var engine_light_texture: GradientTexture2D
 var short_bell_texture: ImageTexture
 var engine_audio := ROCKET_ENGINE_AUDIO.new()
+var mining_effects := MINING_EFFECTS.new()
 @onready var heritage_gun_audio: AudioStreamPlayer = $HeritageGunAudio
 
 func _ready() -> void:
@@ -342,6 +363,8 @@ func _ready() -> void:
 	_load_graphics_settings()
 	engine_audio.name = "RocketEngineAudio"
 	add_child(engine_audio)
+	mining_effects.name = "MiningEffects"
+	add_child(mining_effects)
 	home_layer = CanvasLayer.new()
 	home_layer.layer = 10
 	add_child(home_layer)
@@ -468,7 +491,7 @@ func _start_flight(galaxy: Dictionary, contents: Dictionary, state: Dictionary, 
 	camera_ship_index = active_fleet_index
 	_ensure_ship_cache()
 	_sync_fleet_colliders()
-	_set_camera_zoom(_maximum_camera_zoom())
+	_set_camera_zoom(_ship_framing_zoom(CAMERA_START_SHIP_SCREEN_FRACTION))
 	_load_asteroids_near_ship()
 	starfield_camera_center = _camera_center()
 	if _enemy_waves_enabled():
@@ -658,6 +681,7 @@ func _queue_flight_redraw() -> void:
 	flight_redraw_pending = true
 
 func _redraw_flight() -> void:
+	game_hud.refresh_telemetry()
 	var viewport := get_viewport_rect()
 	var viewport_size := viewport.size
 	var zoom := Vector2.ONE * camera_zoom
@@ -718,6 +742,7 @@ func _redraw_flight() -> void:
 	_update_player_shield_glow(glowing_ships.has(-1))
 	_redraw_ship_visual(player_visual, Transform2D(heading + PI / 2.0, zoom, 0.0, player_screen), ship_position, false)
 	_set_engine_lighting(player_visual, engine_flame * (1.0 + 0.5 * engine_overdrive))
+	_update_mining_effects(view)
 	var parallax := smoothstep(MAP_LABEL_ZOOM, STAR_PARALLAX_FULL_ZOOM, camera_zoom)
 	starfield_offset += (camera_center - starfield_camera_center) * parallax * 0.001
 	starfield_camera_center = camera_center
@@ -802,6 +827,7 @@ func _rebase_world(shift: Vector2) -> void:
 			enemy.patrol_destination -= shift
 	for asteroid in asteroids:
 		asteroid.position -= shift
+	asteroid_index.invalidate()
 	for shot in projectiles:
 		shot.position -= shift
 		if shot.has("muzzle"):
@@ -841,9 +867,12 @@ func _distant_system_icon_opacity() -> float:
 	return 1.0 - smoothstep(overview_zoom * 0.5, overview_zoom, camera_zoom)
 
 func _maximum_camera_zoom() -> float:
+	return _ship_framing_zoom(CAMERA_MAX_SHIP_SCREEN_FRACTION)
+
+func _ship_framing_zoom(screen_fraction: float) -> float:
 	var viewport_size := get_viewport_rect().size
 	var ship_size := _ship_size()
-	return maxf(_minimum_camera_zoom(), minf(viewport_size.x, viewport_size.y) * CAMERA_MAX_SHIP_SCREEN_FRACTION / maxf(maxf(ship_size.x, ship_size.y), 1.0))
+	return maxf(_minimum_camera_zoom(), minf(viewport_size.x, viewport_size.y) * screen_fraction / maxf(maxf(ship_size.x, ship_size.y), 1.0))
 
 func _set_camera_zoom(value: float) -> void:
 	camera_zoom = clampf(value, _minimum_camera_zoom(), _maximum_camera_zoom())
@@ -867,7 +896,7 @@ func _process(_delta: float) -> void:
 	# Cap camera/audio catch-up independently of the play-time counter.
 	var presentation_delta := minf(real_delta, 0.1)
 	if not _simulation_menu_open():
-		if not is_instance_valid(fleet_dialog) or not fleet_dialog.visible:
+		if not manual_flight and (not is_instance_valid(fleet_dialog) or not fleet_dialog.visible):
 			var pan := Vector2(
 				KEY_BINDINGS.strength("camera_pan_right") - KEY_BINDINGS.strength("camera_pan_left"),
 				KEY_BINDINGS.strength("camera_pan_down") - KEY_BINDINGS.strength("camera_pan_up")).limit_length()
@@ -906,6 +935,7 @@ func _process(_delta: float) -> void:
 			_maybe_rebase_world()
 		flight_redraw_pending = false
 		_redraw_flight()
+	mining_effects.update_audio(not simulation_clock.paused and not _simulation_menu_open())
 
 func _visible_world(_camera: Transform2D) -> Rect2:
 	var view_size := get_viewport_rect().size / camera_zoom
@@ -942,10 +972,40 @@ func _refresh_debug_shortcut() -> void:
 		var shortcut := KEY_BINDINGS.label("flight_debug")
 		debug_shortcut_button.text = caption if shortcut == "Unbound" else "%s · %s" % [caption, shortcut]
 
+func _refresh_flight_mode_button() -> void:
+	if not is_instance_valid(flight_mode_button):
+		return
+	var shortcut := KEY_BINDINGS.label("flight_toggle_manual")
+	flight_mode_button.text = "Fleet command" if manual_flight else "Manual flight"
+	if shortcut != "Unbound":
+		flight_mode_button.text += " · " + shortcut
+	flight_mode_button.tooltip_text = "Return to camera panning and drag selection." if manual_flight else "Pilot the active ship and aim weapons with the mouse."
+
+func _toggle_flight_mode() -> void:
+	if not game_started or _simulation_menu_open() or (is_instance_valid(fleet_dialog) and fleet_dialog.visible):
+		return
+	manual_flight = not manual_flight
+	game_input.stop_manual_fire()
+	game_input.drag_trigger = null
+	camera_dragging = false
+	rts_dragging = false
+	radial_menu_open = false
+	rts_attack_active = false
+	firing = false
+	if manual_flight:
+		camera_following = true
+	_refresh_flight_mode_button()
+	_queue_flight_redraw()
+
+func _manual_controls_available() -> bool:
+	return manual_flight and not _simulation_menu_open() and (not is_instance_valid(fleet_dialog) or not fleet_dialog.visible) \
+		and not _combat_locked() and not radial_menu_open and not camera_dragging and order_target_request.is_empty()
+
 func _create_top_controls() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
-	_add_top_button(layer, "fleet", -164, -122, "Fleet — manage your ships.", _open_fleet)
+	_create_left_flight_hud(layer)
+	_create_right_flight_hud(layer)
 	hyperjump_context_button = Button.new()
 	hyperjump_context_button.text = "Initiate Hyper Jump"
 	hyperjump_context_button.visible = false
@@ -953,50 +1013,77 @@ func _create_top_controls() -> void:
 	hyperjump_context_button.custom_minimum_size = Vector2(190, 40)
 	hyperjump_context_button.pressed.connect(_initiate_context_hyperjump)
 	layer.add_child(hyperjump_context_button)
-	_add_top_button(layer, "hangar", -114, -72, "Ship Builder — design and launch ships.", _open_hangar)
-	_add_top_button(layer, "settings", -64, -22, "Settings — open the flight menu.", _open_settings)
-	if not debug_sandbox:
-		var jobs_button := Button.new()
-		jobs_button.text = "Jobs"
-		jobs_button.theme = FLEET_ORDER_PANEL.make_theme()
-		jobs_button.tooltip_text = "Galactic job board — accept contracts and track progress."
-		jobs_button.focus_mode = Control.FOCUS_NONE
-		jobs_button.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-		jobs_button.offset_left = -236.0
-		jobs_button.offset_right = -174.0
-		jobs_button.offset_top = 22.0
-		jobs_button.offset_bottom = 64.0
-		jobs_button.pressed.connect(_open_jobs)
-		layer.add_child(jobs_button)
-	_create_simulation_controls(layer)
-	if OS.is_debug_build():
-		var button := Button.new()
-		debug_shortcut_button = button
-		_refresh_debug_shortcut()
-		button.theme = FLEET_ORDER_PANEL.make_theme()
-		button.focus_mode = Control.FOCUS_NONE
-		button.position = Vector2(22, 236)
-		button.pressed.connect(_toggle_debug_menu)
-		layer.add_child(button)
-	order_status_label = Label.new()
-	order_status_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	order_status_label.offset_left = -550.0
-	order_status_label.offset_right = -22.0
-	order_status_label.offset_top = 68.0
-	order_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	order_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	order_status_label.add_theme_color_override("font_shadow_color", Color.BLACK)
-	order_status_label.add_theme_constant_override("shadow_offset_y", 2)
-	order_status_label.hide()
-	layer.add_child(order_status_label)
+	for panel in [flight_hud_panel, flight_telemetry_panel]:
+		panel.item_rect_changed.connect(_layout_hyperjump_context)
+		panel.item_rect_changed.connect(_queue_flight_redraw)
+	get_viewport().size_changed.connect(_layout_hyperjump_context)
+	get_viewport().size_changed.connect(_queue_flight_redraw)
 
-func _create_simulation_controls(layer: CanvasLayer) -> void:
+func _flight_hud_surface(layer: CanvasLayer, width: float, right: bool) -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.theme = FLEET_ORDER_PANEL.make_theme()
+	panel.add_theme_stylebox_override("panel", FLEET_ORDER_PANEL.surface(
+		Color(0.025, 0.06, 0.1, 0.93), FLEET_ORDER_PANEL.EDGE, 8, 10, 10))
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(panel)
+	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT if right else Control.PRESET_TOP_LEFT)
+	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN if right else Control.GROW_DIRECTION_END
+	panel.offset_left = -width - 22.0 if right else 22.0
+	panel.offset_right = -22.0 if right else 22.0 + width
+	panel.offset_top = 22.0
+	panel.custom_minimum_size.x = width
+	# Shrink back after transient notices disappear.
+	panel.minimum_size_changed.connect(panel.reset_size, CONNECT_DEFERRED)
+	return panel
+
+func _flight_hud_column(panel: PanelContainer) -> VBoxContainer:
+	var column := VBoxContainer.new()
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_theme_constant_override("separation", 5)
+	panel.add_child(column)
+	return column
+
+func _create_left_flight_hud(layer: CanvasLayer) -> void:
+	flight_telemetry_panel = _flight_hud_surface(layer, 296.0, false)
+	var column := _flight_hud_column(flight_telemetry_panel)
+	credits_label = _flight_hud_label(column, 14, Color("ffd078"), HORIZONTAL_ALIGNMENT_LEFT)
+	shield_readout = _flight_status_bar(column, "SHIELD", Color("122b40"), Color("4caeff"))
+	hull_readout = _flight_status_bar(column, "HULL", Color("302025"), Color("d76d69"))
+	var speed_caption := _flight_hud_label(column, 10, Color("91aebe"), HORIZONTAL_ALIGNMENT_LEFT)
+	speed_caption.text = "SPEED (SCALED)"
+	speed_label = _flight_hud_label(column, 22, Color("d9e9f3"), HORIZONTAL_ALIGNMENT_LEFT)
+	if debug_sandbox:
+		debug_speed_label = _flight_hud_label(column, 11, Color("a9c5d8"), HORIZONTAL_ALIGNMENT_LEFT)
+		debug_turn_label = _flight_hud_label(column, 11, Color("a9c5d8"), HORIZONTAL_ALIGNMENT_LEFT)
+
+func _flight_status_bar(column: VBoxContainer, title: String, track: Color, fill: Color) -> Dictionary:
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(row)
+	var caption := _flight_hud_label(row, 11, Color("d9e9f3"), HORIZONTAL_ALIGNMENT_LEFT)
+	caption.text = title
+	caption.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var amount := _flight_hud_label(row, 11, Color("d9e9f3"))
+	var bar := ProgressBar.new()
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar.show_percentage = false
+	bar.custom_minimum_size.y = 8.0
+	bar.add_theme_stylebox_override("background", FLEET_ORDER_PANEL.surface(track, Color.TRANSPARENT, 2, 0, 0))
+	bar.add_theme_stylebox_override("fill", FLEET_ORDER_PANEL.surface(fill, Color.TRANSPARENT, 2, 0, 0))
+	column.add_child(bar)
+	return {"bar": bar, "amount": amount}
+
+func _create_right_flight_hud(layer: CanvasLayer) -> void:
+	flight_hud_panel = _flight_hud_surface(layer, 338.0, true)
+	var column := _flight_hud_column(flight_hud_panel)
+	var actions := HBoxContainer.new()
+	actions.alignment = BoxContainer.ALIGNMENT_END
+	actions.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	actions.add_theme_constant_override("separation", 6)
+	column.add_child(actions)
+
 	simulation_rate_control = OptionButton.new()
-	simulation_rate_control.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	simulation_rate_control.offset_left = -255.0 if debug_sandbox else -327.0
-	simulation_rate_control.offset_right = -176.0 if debug_sandbox else -248.0
-	simulation_rate_control.offset_top = 22.0
-	simulation_rate_control.offset_bottom = 64.0
+	simulation_rate_control.custom_minimum_size.y = 38.0
 	simulation_rate_control.focus_mode = Control.FOCUS_NONE
 	simulation_rate_control.tooltip_text = "Simulation speed. Camera and menus remain available while paused."
 	simulation_rate_control.add_item("Paused", 0)
@@ -1004,20 +1091,46 @@ func _create_simulation_controls(layer: CanvasLayer) -> void:
 		simulation_rate_control.add_item("%d×" % rate, rate)
 	simulation_rate_control.item_selected.connect(func(index: int):
 		_set_simulation_rate(simulation_rate_control.get_item_id(index)))
-	layer.add_child(simulation_rate_control)
+	actions.add_child(simulation_rate_control)
+	if not debug_sandbox:
+		var jobs_button := Button.new()
+		jobs_button.text = "Jobs"
+		jobs_button.tooltip_text = "Galactic job board — accept contracts and track progress."
+		jobs_button.focus_mode = Control.FOCUS_NONE
+		jobs_button.pressed.connect(_open_jobs)
+		actions.add_child(jobs_button)
+	_add_top_button(actions, "fleet", "Fleet — manage your ships.", _open_fleet)
+	_add_top_button(actions, "hangar", "Ship Builder — design and launch ships.", _open_hangar)
+	_add_top_button(actions, "settings", "Settings — open the flight menu.", _open_settings)
 
-	simulation_calendar = Label.new()
-	simulation_calendar.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	simulation_calendar.offset_left = -540.0 if debug_sandbox else -612.0
-	simulation_calendar.offset_right = -267.0 if debug_sandbox else -339.0
-	simulation_calendar.offset_top = 22.0
-	simulation_calendar.offset_bottom = 64.0
-	simulation_calendar.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	simulation_calendar.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	simulation_calendar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	simulation_calendar.add_theme_color_override("font_shadow_color", Color.BLACK)
-	simulation_calendar.add_theme_constant_override("shadow_offset_y", 2)
-	layer.add_child(simulation_calendar)
+	var flight_actions := HBoxContainer.new()
+	flight_actions.alignment = BoxContainer.ALIGNMENT_END
+	flight_actions.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	flight_actions.add_theme_constant_override("separation", 6)
+	column.add_child(flight_actions)
+	flight_mode_button = Button.new()
+	flight_mode_button.focus_mode = Control.FOCUS_NONE
+	flight_mode_button.pressed.connect(_toggle_flight_mode)
+	flight_actions.add_child(flight_mode_button)
+	_refresh_flight_mode_button()
+	if OS.is_debug_build():
+		debug_shortcut_button = Button.new()
+		debug_shortcut_button.focus_mode = Control.FOCUS_NONE
+		debug_shortcut_button.pressed.connect(_toggle_debug_menu)
+		flight_actions.add_child(debug_shortcut_button)
+		_refresh_debug_shortcut()
+
+	simulation_calendar = _flight_hud_label(column, 13, Color("a9c5d8"))
+	weapon_label = _flight_hud_label(column, 12, Color("ffd078"))
+	order_status_label = _flight_hud_label(column, 14, Color("e4f5ff"))
+	order_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	order_status_label.hide()
+
+func _flight_hud_label(parent: Control, font_size: int, color: Color, alignment := HORIZONTAL_ALIGNMENT_RIGHT) -> Label:
+	var label := FLEET_ORDER_PANEL.label(parent, "", font_size, color)
+	label.horizontal_alignment = alignment
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return label
 
 func _mark_calendar_dirty() -> void:
 	calendar_dirty = true
@@ -1083,6 +1196,8 @@ func _close_jobs() -> void:
 
 func _sync_simulation_driver() -> void:
 	var running := game_started and not simulation_clock.paused and not _simulation_menu_open()
+	if not running:
+		game_input.stop_manual_fire()
 	var rate := simulation_clock.rate if running else 1
 	var target_ticks := SIMULATION_CLOCK.TICKS_PER_SECOND * rate
 	var default_max := int(ProjectSettings.get_setting("physics/common/max_physics_steps_per_frame"))
@@ -1103,19 +1218,14 @@ func _exit_tree() -> void:
 		Engine.physics_ticks_per_second = int(ProjectSettings.get_setting("physics/common/physics_ticks_per_second"))
 		Engine.max_physics_steps_per_frame = int(ProjectSettings.get_setting("physics/common/max_physics_steps_per_frame"))
 
-func _add_top_button(layer: CanvasLayer, label: String, left: float, right: float, tooltip: String, action: Callable) -> Button:
+func _add_top_button(row: HBoxContainer, icon: String, tooltip: String, action: Callable) -> void:
 	var button := preload("res://scripts/hud_icon_button.gd").new()
-	button.icon_kind = label
+	button.icon_kind = icon
 	button.tooltip_text = tooltip
 	button.focus_mode = Control.FOCUS_NONE
-	button.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	button.offset_left = left
-	button.offset_top = 22
-	button.offset_right = right
-	button.offset_bottom = 64
+	button.custom_minimum_size = Vector2(38.0, 38.0)
 	button.pressed.connect(action)
-	layer.add_child(button)
-	return button
+	row.add_child(button)
 
 func _toggle_debug_menu() -> void:
 	if not OS.is_debug_build() or not game_started or is_instance_valid(settings_layer) or is_instance_valid(hangar_layer) \
@@ -1191,6 +1301,7 @@ func _swap_debug_scene(next: Node2D) -> void:
 	tree.current_scene = next
 
 func _suspend_campaign_for_debug() -> void:
+	mining_effects.update_audio(false)
 	debug_previous_process_mode = process_mode
 	process_mode = PROCESS_MODE_DISABLED
 	set_physics_process(false)
@@ -1291,6 +1402,7 @@ func _open_fleet() -> void:
 	_refresh_fleet_order_details()
 	fleet_status.text = "Select a ship to view its orders."
 	fleet_status.tooltip_text = ""
+	game_input.stop_manual_fire()
 	fleet_dialog.popup_centered(Vector2i(860, 560))
 
 func _create_fleet_dialog() -> void:
@@ -1464,7 +1576,7 @@ func _register_ship(legacy: Dictionary) -> Dictionary:
 func _ship_local(ship: Dictionary) -> Vector2:
 	return SHIP_STATE.relative(ship.galaxy_position, galaxy_origin)
 
-func _submit_fleet_order(index: int, type: String, target: Variant = null, quantity: float = 0.0, repeat := false, append := false) -> bool:
+func _submit_fleet_order(index: int, type: String, target: Variant = null, quantity: float = 0.0, repeat := false, append := false, group_move := false) -> bool:
 	if index < 0 or index >= fleet.size():
 		return false
 	var ship: Dictionary = fleet[index]
@@ -1475,6 +1587,8 @@ func _submit_fleet_order(index: int, type: String, target: Variant = null, quant
 		_commit_active_ship_state()
 	if not SHIP_ORDER_QUEUE.submit(ship, type, target, quantity, repeat, append, solar_system.systems.size()):
 		return false
+	if type == "move" and group_move:
+		ship.orders.back().parameters.group_avoidance = true
 	if replace_navigation:
 		fleet_detours.erase(ship.id)
 		ship.navigation = {"mode": "hold"}
@@ -1536,6 +1650,7 @@ func _drive_active_order(delta: float) -> bool:
 func _apply_active_order_navigation(ship: Dictionary) -> void:
 	var nav: Dictionary = ship.navigation
 	var was_jumping := hyperjump_time >= 0.0
+	active_group_avoidance = nav.get("group_avoidance", false)
 	rts_attack_active = false
 	firing = false
 	mining = false
@@ -1674,6 +1789,8 @@ func _commit_active_ship_state() -> void:
 		ship.navigation = {"mode": "hold"}
 	else:
 		ship.navigation = {"mode": "drift" if not velocity.is_zero_approx() else "idle"}
+	if active_group_avoidance and ship.navigation.mode in ["move", "boost"]:
+		ship.navigation.group_avoidance = true
 
 func _load_active_ship_state(ship: Dictionary) -> void:
 	custom_parts = ship.parts.duplicate(true)
@@ -1697,6 +1814,7 @@ func _load_active_ship_state(ship: Dictionary) -> void:
 	hyperjump_time = -1.0
 	hyperjump_arrival_until = 0.0
 	var nav: Dictionary = ship.navigation
+	active_group_avoidance = nav.get("group_avoidance", false)
 	active_order_hold = nav.mode == "hold"
 	match nav.mode:
 		"move":
@@ -1732,11 +1850,15 @@ func _draw_parked_ship(canvas: CanvasItem, ship: Dictionary, tiled_hull: ArrayMe
 	var cell_size := MODULES.cell_size_for(parts[0]) if not parts.is_empty() else MODULES.CELL
 	var origin := Vector2.ONE * (cell_size - MODULES.CELL) * 0.5
 	if tiled_hull != null:
-		canvas.draw_mesh(tiled_hull, MODULES.HULL_TEXTURES.retro_plain)
+		canvas.draw_mesh(tiled_hull, MODULES.hull_mesh_texture(tiled_hull))
 	for index in range(parts.size()):
 		var part: Dictionary = parts[index]
-		if MODULES.is_exterior_structure(part) and part.type not in MODULES.TILED_HULL_TYPES:
-			MODULES.draw_part(canvas, part, (MODULES.part_position(part) - center) * ship_scale, ship_scale, 1.0, Color.WHITE, 1.0, false, glass)
+		if MODULES.is_exterior_structure(part):
+			var offset := (MODULES.part_position(part) - center) * ship_scale
+			if part.type in MODULES.TILED_HULL_TYPES:
+				MODULES.draw_decals(canvas, part, offset, ship_scale)
+			else:
+				MODULES.draw_part(canvas, part, offset, ship_scale, 1.0, Color.WHITE, 1.0, false, glass)
 			if borders.has(index):
 				MODULES.draw_armour_border(canvas, borders[index], (origin - center) * ship_scale, cell_size * ship_scale)
 	for index in borders:
@@ -1757,6 +1879,9 @@ func _draw_fleet_exhaust(canvas: CanvasItem, view: Dictionary) -> void:
 
 func _draw_empty_fleet_layer(_canvas: CanvasItem) -> void:
 	pass
+
+func _draw_fleet_lights(canvas: CanvasItem, lights: Array[Dictionary]) -> void:
+	MODULES.draw_ship_lights(canvas, lights, elapsed)
 
 # Camera changes must not create or remove physics colliders.
 func _sync_fleet_colliders() -> void:
@@ -1794,7 +1919,8 @@ func _create_fleet_view(ship: Dictionary) -> void:
 		_collect_engine_nozzles(part, bounds.get_center(), fleet_engines, ship_scale)
 	var view := {"engines": fleet_engines, "engine_flame": 0.0}
 	var tiled_hull := MODULES.tiled_hull_mesh(ship.parts, bounds.get_center(), ship_scale)
-	var visual := _add_ship_visual(fleet_visuals, _draw_fleet_exhaust.bind(view), _draw_parked_ship.bind(ship, tiled_hull), _draw_empty_fleet_layer, _draw_empty_fleet_layer)
+	var lights := MODULES.ship_light_art(ship.parts, bounds.get_center(), ship_scale)
+	var visual := _add_ship_visual(fleet_visuals, _draw_fleet_exhaust.bind(view), _draw_parked_ship.bind(ship, tiled_hull), _draw_empty_fleet_layer, _draw_fleet_lights.bind(lights))
 	SHIP_RELIEF.bake(visual.material, ship.parts, bounds, ship_scale)
 	for engine in fleet_engines:
 		_add_engine_light(visual, engine)
@@ -1806,6 +1932,7 @@ func _create_fleet_collider(ship: Dictionary) -> void:
 	var body := CharacterBody2D.new()
 	body.collision_layer = FLEET_COLLISION_LAYER
 	body.collision_mask = FLEET_COLLISION_LAYER
+	body.set_meta("ship_id", ship.id)
 	body.position = _ship_local(ship)
 	body.rotation = float(ship.heading) + PI / 2.0
 	var shapes := _add_fleet_collision_shapes(body, ship.parts, MODULES.bounds(ship.parts), ship.ship_scale)
@@ -1893,6 +2020,7 @@ func _switch_fleet_control(index: int) -> void:
 	if index == active_fleet_index:
 		_select_fleet_ship(index)
 		return
+	game_input.stop_manual_fire()
 	_save_active_fleet_ship()
 	active_fleet_index = index
 	debug_tuning.reset_samples()
@@ -1963,6 +2091,7 @@ func _set_sustained_boost(enabled: bool, direction := Vector2.ZERO) -> void:
 		_clear_combat_control()
 	sustained_boost_direction = direction
 	boost_destination_active = false
+	active_group_avoidance = false
 	boost_time = 0.0
 	rts_dragging = false
 	rts_move_active = false
@@ -1979,9 +2108,15 @@ func _can_fleet_boost(index: int) -> bool:
 	return not jumping and ship.can_fly and float(ship.fleet_stats.boost) > 0.0
 
 func _toggle_sustained_boost() -> void:
-	if selected_fleet.is_empty() or hyperjump_time >= 0.0:
+	if hyperjump_time >= 0.0 or (not manual_flight and selected_fleet.is_empty()):
 		return
 	var enable := not sustained_boost_enabled
+	if manual_flight:
+		if enable and not _can_fleet_boost(active_fleet_index):
+			_show_order_notice("The active ship can't boost.")
+			return
+		_set_sustained_boost(enable)
+		return
 	if enable and not _can_fleet_boost(active_fleet_index):
 		# Keep the group selected even if its current focus can't boost.
 		var group := _fleet_command_selection()
@@ -2004,7 +2139,10 @@ func _toggle_sustained_boost() -> void:
 func _steer_sustained_boost(screen_position: Vector2) -> void:
 	var indices: Array[int] = []
 	var positions: Array[Vector2] = []
-	for index in _fleet_command_selection():
+	var command_ships: Array[int] = [active_fleet_index]
+	if not manual_flight:
+		command_ships = _fleet_command_selection()
+	for index in command_ships:
 		if not _can_fleet_boost(index):
 			continue
 		indices.append(index)
@@ -2018,6 +2156,7 @@ func _steer_sustained_boost(screen_position: Vector2) -> void:
 		var target := positions[slot] + translation
 		fleet_detours.erase(ship.id)
 		if index == active_fleet_index:
+			active_group_avoidance = indices.size() > 1
 			boost_destination = target
 			boost_destination_active = true
 			rts_destination = target
@@ -2027,7 +2166,8 @@ func _steer_sustained_boost(screen_position: Vector2) -> void:
 			if not ship.orders.is_empty():
 				order_controller.suspend(ship)
 				fleet_order_list_dirty = true
-			ship.navigation = {"mode": "boost", "direction": translation.normalized(), "target": SHIP_STATE.absolute(galaxy_origin, target)}
+			ship.navigation = {"mode": "boost", "direction": translation.normalized(), "target": SHIP_STATE.absolute(galaxy_origin, target),
+				"group_avoidance": indices.size() > 1}
 	_queue_flight_redraw()
 
 func _boost_acceleration(boost_speed: float, boost_acceleration: float) -> float:
@@ -2106,10 +2246,34 @@ func _show_hyperjump_context(destination: int, screen_position: Vector2) -> void
 	hyperjump_context_button.text = "Hyperjump %d Ships" % count if count > 1 else "Initiate Hyper Jump"
 	hyperjump_context_button.disabled = count == 0
 	hyperjump_context_button.tooltip_text = "Travel to %s" % solar_system.systems[destination].name if count > 0 else "Select a flight-capable ship and choose another system."
-	var button_size := Vector2(190, 40)
-	hyperjump_context_button.position = screen_position.clamp(Vector2.ZERO, (get_viewport_rect().size - button_size).max(Vector2.ZERO))
-	hyperjump_context_button.size = button_size
+	hyperjump_context_anchor = screen_position
 	hyperjump_context_button.show()
+	_layout_hyperjump_context()
+
+func _layout_hyperjump_context() -> void:
+	if not hyperjump_context_button.visible:
+		return
+	var button_size := hyperjump_context_button.get_combined_minimum_size()
+	var limit := (get_viewport_rect().size - button_size).max(Vector2.ZERO)
+	var position_on_screen := hyperjump_context_anchor.clamp(Vector2.ZERO, limit)
+	var top_panels := [flight_telemetry_panel, flight_hud_panel]
+	for control: PanelContainer in top_panels:
+		var panel := control.get_global_rect().grow(8.0)
+		if panel.intersects(Rect2(position_on_screen, button_size)):
+			if panel.end.y <= limit.y:
+				position_on_screen.y = panel.end.y
+			else:
+				var beside := panel.end.x if control == flight_telemetry_panel else panel.position.x - button_size.x
+				position_on_screen.x = clampf(beside, 0.0, limit.x)
+	var map := GAME_HUD.minimap_rect(get_viewport_rect().size).grow(GAME_HUD.MINIMAP_FRAME + 8.0)
+	if map.intersects(Rect2(position_on_screen, button_size)):
+		var above := map.position.y - button_size.y
+		if above >= flight_telemetry_panel.get_global_rect().end.y + 8.0:
+			position_on_screen.y = above
+		else:
+			position_on_screen.x = minf(map.end.x, limit.x)
+	hyperjump_context_button.position = position_on_screen
+	hyperjump_context_button.size = button_size
 
 func _initiate_context_hyperjump() -> void:
 	var destination := hyperjump_context_destination
@@ -2267,6 +2431,7 @@ func _open_settings() -> void:
 	menu.key_binding_changed.connect(func():
 		_save_graphics_settings()
 		_refresh_debug_shortcut()
+		_refresh_flight_mode_button()
 		_queue_flight_redraw()
 	)
 	menu.engine_volume_changed.connect(func(value: float):
@@ -2431,6 +2596,7 @@ func _ensure_ship_cache() -> void:
 	cached_armour_borders = MODULES.armour_borders(custom_parts)
 	cached_window_context = MODULES.window_render_context(custom_parts)
 	cached_ship_decorations = custom_parts.filter(MODULES.is_decoration)
+	cached_ship_light_art = MODULES.ship_light_art(custom_parts, center, cached_ship_scale)
 	cached_tiled_hull = MODULES.tiled_hull_mesh(custom_parts, center, cached_ship_scale)
 	var uses_shaped_hull := custom_parts.any(func(part: Dictionary) -> bool:
 		return MODULES.is_exterior_structure(part) and (part.get("fine_grid", false) or part.type in ["wedge_half", "armor_wedge"] or MODULES.is_circle_hull(part.type) or MODULES.footprint(part).size != Vector2i.ONE)
@@ -2454,7 +2620,9 @@ func _ensure_ship_cache() -> void:
 
 func _collect_engine_nozzles(part: Dictionary, center: Vector2, engines: Array, ship_scale: float = 1.0) -> void:
 	var first_engine := engines.size()
-	if MODULES.PRESET_TEXTURES.has(part.type):
+	var standard_engine: bool = part.type == "engine"
+	var preset_engine: bool = MODULES.PRESET_TEXTURES.has(part.type)
+	if preset_engine:
 		var texture := MODULES.preset_texture(part)
 		var sprite_rect := MODULES.preset_draw_rect(part, Vector2(part.x, part.y) * MODULES.CELL - center)
 		var fit := sprite_rect.size.x / texture.get_size().x
@@ -2483,7 +2651,11 @@ func _collect_engine_nozzles(part: Dictionary, center: Vector2, engines: Array, 
 		var position := MODULES.part_position(part) - center
 		if part.type in MODULES.MAIN_ENGINE_TYPES:
 			for outlet in MODULES.engine_nozzles(part, position):
-				engines.append({"nozzle": Transform2D(angle, outlet.position), "size": Vector2(outlet.width, 1.0)})
+				var size := Vector2(outlet.width, 1.0)
+				if standard_engine:
+					# Fit the cargo ship's Short Bell profile to the actual module outlet.
+					size = MODULES.CARGO_MAIN_ENGINE.plume * (float(outlet.mouth_width) / MODULES.CARGO_MAIN_ENGINE.mouth_width)
+				engines.append({"nozzle": Transform2D(angle, outlet.position), "size": size})
 		else:
 			position = MODULES.mount_position(part) - center + Vector2.DOWN.rotated(angle) * MODULES.CELL * MODULES.ENGINE_NOZZLE_OFFSETS[part.type]
 			engines.append({"nozzle": Transform2D(angle, position), "size": Vector2.ONE * 0.65})
@@ -2493,7 +2665,7 @@ func _collect_engine_nozzles(part: Dictionary, center: Vector2, engines: Array, 
 		nozzle.origin *= ship_scale
 		engine.nozzle = nozzle
 		engine.size *= ship_scale
-		engine.bell_size = SHORT_BELL.base_size(engine.size, MODULES.PRESET_TEXTURES.has(part.type))
+		engine.bell_size = SHORT_BELL.base_size(engine.size, preset_engine or standard_engine)
 		engine.effect_scale = ship_scale
 
 func _add_pixel_engine_nozzles(image: Image, origin: Vector2, fit: float, engines: Array) -> void:
@@ -2691,6 +2863,7 @@ func _generated_npc_layout(parts: Array, bounds: Rect2, scale_factor: float, arm
 			turrets.append({"part": part, "offset": (MODULES.mount_position(part) - center) * scale_factor})
 		_collect_engine_nozzles(part, center, engines, scale_factor)
 	return {"exterior": exterior, "turrets": turrets, "engines": engines,
+		"lights": MODULES.ship_light_art(parts, center, scale_factor),
 		"glass": MODULES.window_render_context(parts), "hull_shapes": _fleet_hull_shapes(parts, bounds, scale_factor)}
 
 func _spawn_enemy_wave() -> void:
@@ -2736,14 +2909,24 @@ func _spawn_enemy_wave() -> void:
 			"dimensions": dimensions, "radius": radius, "ship_scale": 1.0, "name": "%s %s" % [roll.family, roll.class], "next_turret": 0,
 		}
 		enemy.merge(_generated_npc_layout(design, bounds, 1.0))
-		_add_enemy_visual(enemy, design, bounds, 1.0)
+		_add_enemy_visual(enemy, _prepare_enemy_art(design, bounds, 1.0))
 
-func _add_enemy_visual(enemy: Dictionary, parts: Array, bounds: Rect2, ship_scale: float) -> void:
+func _prepare_enemy_art(parts: Array, bounds: Rect2, ship_scale: float) -> Dictionary:
+	var center := bounds.get_center()
+	var sunlight := ShaderMaterial.new()
+	sunlight.shader = SHIP_SUNLIGHT
+	SHIP_RELIEF.bake(sunlight, parts, bounds, ship_scale)
+	return {"sunlight": sunlight,
+		"tiled_hull": MODULES.tiled_hull_mesh(parts, center, ship_scale)}
+
+func _add_enemy_visual(enemy: Dictionary, art: Dictionary) -> void:
 	var index := enemies.size()
+	enemy.tiled_hull = art.tiled_hull
 	enemies.append(enemy)
 	var visual := _add_ship_visual(enemy_visuals, _draw_enemy_exhaust.bind(enemy),
 		_draw_enemy_hull.bind(enemy, index), _draw_enemy_turrets.bind(enemy, index), _draw_enemy_effects.bind(enemy, index))
-	SHIP_RELIEF.bake(visual.material, parts, bounds, ship_scale)
+	# Share the immutable relief texture and mesh, not the per-ship light direction.
+	visual.material = art.sunlight.duplicate()
 	for engine in enemy.engines:
 		_add_engine_light(visual, engine)
 
@@ -2804,6 +2987,7 @@ func _debug_spawn_enemy_design(design: Dictionary, count: int, distance: float, 
 	var shapes := _fleet_hull_shapes(parts, bounds, scale_factor)
 	var spawn_distance := maxf(clampf(distance, 100.0, 12000.0), radius + _ship_size().length() * 0.5 + 120.0)
 	var spawned := 0
+	var art := {}
 	for attempt in 78:
 		# Start in front of the pilot, then fan out and try wider rings if occupied.
 		var spoke := attempt % 13
@@ -2821,7 +3005,9 @@ func _debug_spawn_enemy_design(design: Dictionary, count: int, distance: float, 
 			"avoid_side": 1.0 if enemies.size() % 2 == 0 else -1.0, "dimensions": dimensions, "radius": radius, "ship_scale": scale_factor,
 			"exterior": exterior, "decorations": decorations, "glass": glass, "hull_shapes": shapes,
 			"turrets": turrets.duplicate(true), "engines": engines.duplicate(true), "next_turret": 0}
-		_add_enemy_visual(enemy, parts, bounds, scale_factor)
+		if art.is_empty():
+			art = _prepare_enemy_art(parts, bounds, scale_factor)
+		_add_enemy_visual(enemy, art)
 		spawned += 1
 		if spawned == count:
 			break
@@ -2834,7 +3020,8 @@ func _npc_spawn_clear(point: Vector2, radius: float) -> bool:
 	for enemy in enemies:
 		if enemy.alive and point.distance_to(enemy.position) < radius + float(enemy.radius) + 40.0:
 			return false
-	for rock in asteroids:
+	for index in asteroid_index.query(asteroids, Rect2(point, Vector2.ZERO), radius + 40.0):
+		var rock := asteroids[index]
 		if rock.iron > 0 and point.distance_to(rock.position) < radius + float(rock.radius) + 40.0:
 			return false
 	for index in fleet.size():
@@ -2984,7 +3171,10 @@ func _segment_polygon_hit(start: Vector2, end: Vector2, shape: PackedVector2Arra
 	return PROJECTILE_GEOMETRY.segment_polygon_hit(start, end, shape)
 
 func _asteroid_shot_contact(start: Vector2, end: Vector2) -> Variant:
-	return PROJECTILE_GEOMETRY.asteroid_hit(start, end, asteroids)
+	var candidates: Array[Dictionary] = []
+	for index in asteroid_index.query(asteroids, Rect2(start, Vector2.ZERO).expand(end)):
+		candidates.append(asteroids[index])
+	return PROJECTILE_GEOMETRY.asteroid_hit(start, end, candidates)
 
 func _player_shot_contact(start: Vector2, end: Vector2) -> Variant:
 	var half_size := _ship_size() * 0.5
@@ -3076,8 +3266,12 @@ func _enemy_steering(enemy: Dictionary, intended: Vector2) -> Vector2:
 	var obstacle_position := Vector2.ZERO
 	var obstacle_radius := 0.0
 	var position: Vector2 = enemy.position
-	# Check a short corridor ahead rather than only reacting after a collision.
-	for asteroid in asteroids:
+	# The clearance extends the corridor both forward and sideways. Grow its AABB
+	# conservatively on both axes before applying the original directional checks.
+	var corridor := Rect2(position - forward * 30.0, Vector2.ZERO).expand(position + forward * 250.0)
+	var base_clearance := float(enemy.radius) + 35.0
+	for index in asteroid_index.query(asteroids, corridor, base_clearance * sqrt(2.0), 0.9 * sqrt(2.0)):
+		var asteroid := asteroids[index]
 		if asteroid.iron <= 0:
 			continue
 		var offset: Vector2 = asteroid.position - position
@@ -3199,7 +3393,7 @@ func _fire_enemy_turret(enemy: Dictionary) -> void:
 	var aim_angle: float = enemy.aim_angle
 	var direction := Vector2.from_angle(aim_angle)
 	var origin: Vector2 = enemy.position + mount.offset.rotated(float(enemy.heading) + PI / 2.0)
-	var shot := {"position": origin + direction * 13.0, "velocity": direction * 800.0, "friendly": false}
+	var shot := {"position": origin + direction * 13.0, "velocity": direction * LASER_PROJECTILE_SPEED, "friendly": false}
 	var cadence := 1.0
 	var scale_factor: float = enemy.get("ship_scale", ENEMY_PART_SCALE)
 	match mount.part.turret:
@@ -3237,6 +3431,7 @@ func _load_asteroids_near_ship() -> void:
 		var visual: Node2D = asteroid.visual
 		visual.free()
 	asteroids.clear()
+	asteroid_index.invalidate()
 	live_rocks.clear()
 	autonomous_mining_target = false
 	selected_asteroid = -1
@@ -3261,6 +3456,7 @@ func _add_asteroid(position: Vector2, radius: float, ore: float, id: String, abs
 	asteroid_visuals.move_child(visual, asteroid_effects.get_index())
 	asteroid.visual = visual
 	asteroids.append(asteroid)
+	asteroid_index.invalidate()
 
 func _draw_asteroid(asteroid: Dictionary, canvas: CanvasItem) -> void:
 	var radius: float = asteroid.radius
@@ -3281,7 +3477,8 @@ func _aim_world_position() -> Vector2:
 			return enemies[selected_enemy].position
 		if selected_asteroid >= 0 and selected_asteroid < asteroids.size() and asteroids[selected_asteroid].iron > 0:
 			return asteroids[selected_asteroid].position
-	return _screen_to_world(get_viewport().get_mouse_position())
+	var pointer: Vector2 = game_input.last_pointer if manual_flight and game_input.last_pointer.is_finite() else get_viewport().get_mouse_position()
+	return _screen_to_world(pointer)
 
 func _fleet_ship_at_screen(screen_position: Vector2) -> int:
 	var anchor := _camera_anchor()
@@ -3341,7 +3538,9 @@ func _rts_issue_order(screen_position: Vector2, append := false) -> void:
 	var target_at := _screen_to_world(screen_position, false)
 	var rock := _pick_asteroid(target_at)
 	if rock >= 0:
+		_select_mining_asteroid(rock)
 		_issue_mining_order(rock, append)
+		_queue_flight_redraw()
 		return
 	var positions: Array[Vector2] = []
 	for index in selected_fleet:
@@ -3362,7 +3561,7 @@ func _rts_issue_order(screen_position: Vector2, append := false) -> void:
 			selected_enemy = previous_enemy
 			selected_asteroid = previous_asteroid
 		var local_target := positions[slot] + translation
-		_submit_fleet_order(index, "move", SHIP_STATE.absolute(galaxy_origin, local_target), 0.0, false, append)
+		_submit_fleet_order(index, "move", SHIP_STATE.absolute(galaxy_origin, local_target), 0.0, false, append, positions.size() > 1)
 
 func _finish_rts_selection(screen_position: Vector2) -> void:
 	rts_dragging = false
@@ -3388,11 +3587,7 @@ func _finish_rts_selection(screen_position: Vector2) -> void:
 		else:
 			var rock := _pick_asteroid(_screen_to_world(screen_position, false))
 			if rock >= 0:
-				if rts_attack_active:
-					rts_attack_active = false
-					firing = false
-				selected_enemy = -1
-				selected_asteroid = rock
+				_select_mining_asteroid(rock)
 				if selected_fleet.is_empty():
 					_show_order_notice("Select a mining ship, then use %s on the asteroid to mine it." % KEY_BINDINGS.label("flight_order"))
 				else:
@@ -3403,7 +3598,19 @@ func _finish_rts_selection(screen_position: Vector2) -> void:
 	rts_selected = selected_fleet.has(active_fleet_index)
 	_queue_flight_redraw()
 
+func _select_mining_asteroid(rock: int) -> void:
+	if rts_attack_active:
+		rts_attack_active = false
+		firing = false
+	selected_enemy = -1
+	selected_asteroid = rock
+
 func _input(event: InputEvent) -> void:
+	# Releases must reach the trigger even if the pointer is now over a control.
+	if KEY_BINDINGS.released_trigger(event, game_input.fire_trigger):
+		game_input.stop_manual_fire()
+		get_viewport().set_input_as_handled()
+		return
 	if _jobs_open():
 		if KEY_BINDINGS.pressed(event, "game_back") and KEY_BINDINGS.shortcut_allowed(event, get_viewport()):
 			_close_jobs()
@@ -3422,6 +3629,7 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and game_started and not _save_galaxy():
 		push_warning("The galaxy could not be saved when the window closed.")
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		game_input.stop_manual_fire()
 		firing = false
 		rts_dragging = false
 		radial_menu_open = false
@@ -3547,26 +3755,111 @@ func _move_player_against_fleet(target: Vector2) -> void:
 		return
 	player_fleet_body.position = ship_position
 	player_fleet_body.rotation = heading + PI / 2.0
-	var motion := target - ship_position
-	# Sweep the full motion, then allow the unblocked component to slide along the hull.
+	_sweep_fleet_body(fleet[active_fleet_index], player_fleet_body, target - ship_position)
+	ship_position = player_fleet_body.position.clamp(_world_min(), _world_max())
+
+func _sweep_fleet_body(ship: Dictionary, body: CharacterBody2D, motion: Vector2) -> void:
+	# Sweep the actual hull, then spend the unblocked part of the motion sliding along it.
 	for attempt in range(2):
-		var hit := player_fleet_body.move_and_collide(motion, false, FLEET_COLLISION_MARGIN, true)
+		var hit := body.move_and_collide(motion, false, FLEET_COLLISION_MARGIN, true)
 		if hit == null:
 			break
 		var normal := hit.get_normal()
-		var inward := velocity.dot(normal)
-		if inward < 0.0:
-			velocity -= normal * inward
-			# Keep ordered jumps in their braking phase after a hull contact;
-			# aborting here would make the order start the jump again next tick.
-			if hyperjump_time >= 0.0 and SHIP_ORDER_QUEUE.current(fleet[active_fleet_index]).get("type") != "hyperjump":
-				hyperjump_time = -1.0
-				boost_decelerating = true
+		var collider := hit.get_collider() as CharacterBody2D
+		if collider == player_fleet_body:
+			_exchange_fleet_impulse(ship, fleet[active_fleet_index], normal)
+		elif is_instance_valid(collider) and collider.get_parent() == self:
+			var other := ship_registry.find(collider.get_meta("ship_id", ""))
+			if not other.is_empty():
+				_exchange_fleet_impulse(ship, other, normal)
 		motion = hit.get_remainder()
 		motion -= normal * minf(0.0, motion.dot(normal))
 		if motion.is_zero_approx():
 			break
-	ship_position = player_fleet_body.position.clamp(_world_min(), _world_max())
+
+func _exchange_fleet_impulse(ship: Dictionary, other: Dictionary, normal: Vector2) -> void:
+	var active_id: String = fleet[active_fleet_index].id
+	var piloted: bool = ship.id == active_id
+	var other_piloted: bool = other.id == active_id
+	var incoming: Vector2 = velocity if piloted else ship.velocity
+	var outgoing: Vector2 = velocity if other_piloted else other.velocity
+	var closing_speed := (outgoing - incoming).dot(normal)
+	if closing_speed <= 0.0:
+		return
+	var inverse_mass := 1.0 / maxf(1.0, ship.fleet_stats.mass)
+	var other_inverse_mass := 1.0 / maxf(1.0, other.fleet_stats.mass)
+	var impulse := normal * (1.0 + FLEET_COLLISION_RESTITUTION) * closing_speed / (inverse_mass + other_inverse_mass)
+	if piloted:
+		velocity += impulse * inverse_mass
+	else:
+		ship.velocity += impulse * inverse_mass
+	if other_piloted:
+		velocity -= impulse * other_inverse_mass
+	else:
+		other.velocity -= impulse * other_inverse_mass
+	# An ordered jump must keep braking instead of restarting next tick.
+	if (piloted or other_piloted) and hyperjump_time >= 0.0 and SHIP_ORDER_QUEUE.current(fleet[active_fleet_index]).get("type") != "hyperjump":
+		hyperjump_time = -1.0
+		boost_decelerating = true
+
+func _resolve_player_asteroid_contacts(broad_radius: float, player_radius: float, discs: Array[Vector2], shaped: bool) -> void:
+	var first := 0
+	while true:
+		var position := ship_position
+		var moved := false
+		for index in asteroid_index.query(asteroids, Rect2(position, Vector2.ZERO), broad_radius, 0.90, first):
+			var asteroid := asteroids[index]
+			if asteroid.iron <= 0:
+				continue
+			var rock_radius: float = asteroid.radius * 0.90
+			if ship_position.distance_squared_to(asteroid.position) >= pow(broad_radius + rock_radius, 2):
+				continue
+			if shaped:
+				_push_player(_stretched_hull_push(asteroid.position, rock_radius))
+			for offset in discs:
+				var difference: Vector2 = ship_position + offset - asteroid.position
+				var limit := player_radius + rock_radius
+				if difference.length_squared() >= limit * limit:
+					continue
+				var distance := difference.length()
+				var normal := difference / distance if distance > 0.001 else Vector2.RIGHT
+				_push_player(normal * (limit - distance))
+			# A push can move the ship into another cell. Continue the same ordered pass
+			# from its new position, without reprocessing earlier rocks.
+			if ship_position != position:
+				first = index + 1
+				moved = true
+				break
+		if not moved:
+			return
+
+func _resolve_enemy_asteroid_contacts(enemy: Dictionary) -> void:
+	var first := 0
+	var radius: float = enemy.radius
+	while true:
+		var position: Vector2 = enemy.position
+		var moved := false
+		for index in asteroid_index.query(asteroids, Rect2(position, Vector2.ZERO), radius, 0.90, first):
+			var asteroid := asteroids[index]
+			if asteroid.iron <= 0:
+				continue
+			var rock_radius: float = asteroid.radius * 0.90
+			var difference: Vector2 = position - asteroid.position
+			var broad_limit := radius + rock_radius
+			var distance_squared := difference.length_squared()
+			if distance_squared >= broad_limit * broad_limit:
+				continue
+			var limit := _enemy_hull_radius(enemy, difference) + rock_radius
+			if distance_squared < limit * limit:
+				var distance := difference.length()
+				var normal := difference / distance if distance > 0.001 else Vector2.RIGHT
+				enemy.position += normal * (limit - distance)
+				if enemy.position != position:
+					first = index + 1
+					moved = true
+					break
+		if not moved:
+			return
 
 func _resolve_ship_collisions() -> void:
 	var size := _ship_size()
@@ -3576,35 +3869,14 @@ func _resolve_ship_collisions() -> void:
 	if not uses_stretched_hull:
 		discs = _player_collision_discs()
 	var broad_radius := size.length() * 0.5 if uses_stretched_hull else size.y * 0.5
-	# A few relaxation passes resolve contacts without doing detailed off-screen drawing.
+	# Rock contacts only move the ship being tested, so each ship can query its own
+	# candidates before the ship–ship contacts at the end of each relaxation pass.
 	for pass_index in range(3):
-		for asteroid in asteroids:
-			if asteroid.iron <= 0:
-				continue
-			var rock_radius: float = asteroid.radius * 0.90
-			if ship_position.distance_squared_to(asteroid.position) < pow(broad_radius + rock_radius, 2):
-				if uses_stretched_hull:
-					_push_player(_stretched_hull_push(asteroid.position, rock_radius))
-				for offset in discs:
-					var difference: Vector2 = ship_position + offset - asteroid.position
-					var limit := player_radius + rock_radius
-					if difference.length_squared() >= limit * limit:
-						continue
-					var distance := difference.length()
-					var normal := difference / distance if distance > 0.001 else Vector2.RIGHT
-					_push_player(normal * (limit - distance))
+		if not asteroids.is_empty():
+			_resolve_player_asteroid_contacts(broad_radius, player_radius, discs, uses_stretched_hull)
 			for enemy in enemies:
-				if not enemy.alive:
-					continue
-				var difference: Vector2 = enemy.position - asteroid.position
-				var broad_limit := float(enemy.radius) + rock_radius
-				if difference.length_squared() >= broad_limit * broad_limit:
-					continue
-				var limit := _enemy_hull_radius(enemy, difference) + rock_radius
-				if difference.length_squared() < limit * limit:
-					var distance := difference.length()
-					var normal := difference / distance if distance > 0.001 else Vector2.RIGHT
-					enemy.position += normal * (limit - distance)
+				if enemy.alive:
+					_resolve_enemy_asteroid_contacts(enemy)
 		for i in range(enemies.size()):
 			var enemy: Dictionary = enemies[i]
 			if not enemy.alive:
@@ -3638,8 +3910,12 @@ func _resolve_ship_collisions() -> void:
 				if not other.alive:
 					continue
 				var difference: Vector2 = enemy.position - other.position
+				var broad_limit := float(enemy.radius) + float(other.radius)
+				var distance_squared := difference.length_squared()
+				if distance_squared >= broad_limit * broad_limit:
+					continue
 				var limit := _enemy_hull_radius(enemy, difference) + _enemy_hull_radius(other, difference)
-				if difference.length_squared() < limit * limit:
+				if distance_squared < limit * limit:
 					var distance := difference.length()
 					var normal := difference / distance if distance > 0.001 else Vector2.from_angle(float(i + j) * 1.7)
 					var separation := normal * (limit - distance) * 0.5
@@ -3664,11 +3940,21 @@ func _steer_other_ship(ship: Dictionary, direction: Vector2, delta: float) -> vo
 	ship.heading = rotation.x
 	ship.angular_velocity = rotation.y
 
-func _update_idle_flight(speed_limit: float, ship_acceleration: float, ship_turn_speed: float, boosting: bool, delta: float) -> void:
+func _manual_steering() -> Vector2:
+	if not _manual_controls_available() or not has_flight_controls:
+		return Vector2.ZERO
+	var turn := KEY_BINDINGS.strength("manual_turn_right") - KEY_BINDINGS.strength("manual_turn_left")
+	var brake := KEY_BINDINGS.strength("manual_brake")
+	return Vector2(turn, -brake if brake > 0.0 else KEY_BINDINGS.strength("manual_thrust"))
+
+func _update_direct_flight(steering: Vector2, speed_limit: float, ship_acceleration: float, ship_turn_speed: float, boosting: bool, delta: float) -> void:
 	var max_turn_rate := ship_turn_speed * (0.55 if boosting else 1.0)
-	angular_velocity = move_toward(angular_velocity, 0.0, _turn_acceleration(max_turn_rate) * delta)
+	angular_velocity = move_toward(angular_velocity, steering.x * max_turn_rate, _turn_acceleration(max_turn_rate) * delta)
 	heading = wrapf(heading + angular_velocity * delta, -PI, PI)
-	thrust = move_toward(thrust, 0.0, delta * THROTTLE_RAMP)
+	thrust = move_toward(thrust, maxf(steering.y, 0.0), delta * THROTTLE_RAMP)
+	if steering.y < 0.0:
+		velocity = velocity.move_toward(Vector2.ZERO, ship_acceleration * 1.25 * -steering.y * delta)
+		return
 	# Old saves can still contain a burst already in progress.
 	if boosting:
 		var envelope := _boost_burst_envelope()
@@ -3677,9 +3963,15 @@ func _update_idle_flight(speed_limit: float, ship_acceleration: float, ship_turn
 		var burst_limit := speed_limit * lerpf(1.75, 3.0, boost_power)
 		velocity = (velocity + Vector2.from_angle(heading) * boost_force * delta).limit_length(maxf(burst_limit, velocity.length()))
 		return
-	velocity *= exp(-drag * debug_tuning.factor("drag") * delta)
-	if velocity.length_squared() < 0.25:
-		velocity = Vector2.ZERO
+	if steering.y > 0.0 and ship_acceleration > 0.0:
+		var forward := Vector2.from_angle(heading)
+		var forward_gain := minf(maxf(speed_limit - velocity.dot(forward), 0.0), ship_acceleration * thrust * delta)
+		velocity = (velocity + forward * forward_gain).limit_length(maxf(speed_limit, velocity.length()))
+		engine_throttle_target = steering.y
+	else:
+		velocity *= exp(-drag * debug_tuning.factor("drag") * delta)
+		if velocity.length_squared() < 0.25:
+			velocity = Vector2.ZERO
 	if velocity.length() > speed_limit and ship_acceleration > 0.0:
 		velocity = velocity.normalized() * move_toward(velocity.length(), speed_limit, ship_acceleration * 0.7 * delta)
 
@@ -3703,6 +3995,11 @@ func _jump_peer_stop_time(other: Dictionary, piloted: bool, position: PackedFloa
 	return time if remaining.distance_squared_to(motion * time) <= SHIP_SIMULATION.JUMP_ARRIVAL_RADIUS ** 2 else INF
 
 func _fleet_move_route(ship: Dictionary, position: PackedFloat64Array, destination: Vector2, current: Vector2, speed_limit: float, braking: float, turn: float, jumping := false) -> Vector2:
+	var group_avoidance: bool = active_group_avoidance if ship.id == fleet[active_fleet_index].id else ship.navigation.get("group_avoidance", false)
+	# Individual local orders steer directly. Hyperjumps keep their separate arrival safety.
+	if not (group_avoidance or jumping):
+		fleet_detours.erase(ship.id)
+		return destination
 	if fleet.size() <= 1 or destination.length_squared() <= 16.0:
 		return destination
 	var route := destination
@@ -3809,6 +4106,13 @@ func _physics_process(_real_step: float) -> void:
 
 func _step_flight(delta: float) -> void:
 	_update_owned_fleet(delta)
+	var steering := _manual_steering()
+	if steering != Vector2.ZERO:
+		# Taking the helm replaces the current ship's autopilot, not the rest of the fleet's orders.
+		_cancel_fleet_orders(active_fleet_index)
+		rts_move_active = false
+		active_order_hold = false
+		boost_decelerating = false
 	var autonomous := _drive_active_order(delta)
 	engine_throttle_target = 0.0
 	engine_boost_target = 0.0
@@ -3816,8 +4120,10 @@ func _step_flight(delta: float) -> void:
 	var valid_asteroid: bool = selected_asteroid >= 0 and selected_asteroid < asteroids.size() and asteroids[selected_asteroid].iron > 0
 	if rts_attack_active and not valid_enemy and not valid_asteroid:
 		rts_attack_active = false
-	firing = rts_attack_active and not _combat_locked()
+	var manual_fire: bool = game_input.fire_trigger != null and _manual_controls_available() and not autonomous_mining_target
+	firing = (manual_fire or rts_attack_active) and not _combat_locked()
 	if _combat_locked():
+		game_input.stop_manual_fire()
 		_clear_combat_control()
 	_update_turrets(delta)
 	var ship := _current_ship()
@@ -3835,7 +4141,7 @@ func _step_flight(delta: float) -> void:
 	# At speed, a ship needs a wider arc and more time to change its heading.
 	var speed_fraction := clampf(velocity.length() / maxf(speed_limit, 1.0), 0.0, 1.0)
 	var ship_turn_speed := turn_speed * float(ship.turn) * lerpf(1.0, 0.45, speed_fraction)
-	if not autonomous:
+	if not autonomous or manual_fire:
 		_update_mining(delta)
 	if hyperjump_time >= 0.0:
 		var cruise_speed := _hyperjump_cruise_speed()
@@ -3865,7 +4171,7 @@ func _step_flight(delta: float) -> void:
 	elif has_flight_controls and rts_move_active:
 		_update_rts_flight(speed_limit, ship_acceleration, ship_turn_speed, delta)
 	else:
-		_update_idle_flight(speed_limit, ship_acceleration, ship_turn_speed, boosting, delta)
+		_update_direct_flight(steering, speed_limit, ship_acceleration, ship_turn_speed, boosting, delta)
 	if not rts_move_active and not boost_destination_active and hyperjump_time < 0.0:
 		fleet_detours.erase(fleet[active_fleet_index].id)
 	# Keep the ship inside the large play area.
@@ -3928,10 +4234,8 @@ func _update_owned_fleet(delta: float) -> void:
 			body.position = local
 			body.rotation = float(ship.heading) + PI / 2.0
 			if not motion.is_zero_approx():
-				var contact := body.move_and_collide(motion)
-				if contact != null:
-					ship.velocity = (ship.velocity as Vector2).slide(contact.get_normal())
-					motion = body.position - local
+				_sweep_fleet_body(ship, body, motion)
+				motion = body.position - local
 			var destination := local + motion
 			motion += _resolve_fleet_asteroid_contacts(ship, collider.hull_shapes, destination) - destination
 		if fleet_views.has(ship.id):
@@ -3974,10 +4278,10 @@ func _step_parked_navigation(ship: Dictionary, delta: float) -> float:
 	var speed_limit: float = stats.normal_speed
 	var accel: float = stats.travel_acceleration
 	var turn: float = stats.turn_rate
-	if not ship.can_fly or speed_limit <= 0.0:
-		ship.navigation = {"mode": "idle"}
-		ship.velocity = Vector2.ZERO
-		return 0.0
+	if (not ship.can_fly or speed_limit <= 0.0) and nav.mode not in ["idle", "drift", "hold"]:
+		# Losing propulsion doesn't cancel existing momentum.
+		ship.navigation = {"mode": "drift"}
+		nav = ship.navigation
 	if nav.mode == "hold":
 		fleet_detours.erase(ship.id)
 		ship.velocity = current.move_toward(Vector2.ZERO, maxf(1.0, accel) * 1.25 * delta)
@@ -4137,8 +4441,7 @@ func _draw() -> void:
 			var color := Color("8af4ff") if shot.friendly else Color("ff7562")
 			draw_line(shot.position - direction * 16.0, shot.position, color, 4.0, true)
 			draw_circle(shot.position, 3.0, Color.WHITE)
-	_draw_mining_beams()
-	_draw_fleet_mining_beams()
+	mining_effects.draw(self, elapsed, camera_zoom, graphics_quality)
 	# Draw collectibles above the hull so their final movement is visible.
 	draw_set_transform_matrix(camera)
 	# Three rotating elliptical electron paths give each collectible an atom silhouette.
@@ -4287,7 +4590,7 @@ func _draw_rocket_effects(visible_world: Rect2) -> void:
 		draw_circle(position, 8.0 * fade, Color(1.0, 0.88, 0.63, fade), true, -1.0, true)
 
 func _draw_aim_indicators(size: Vector2) -> void:
-	if camera_zoom < MAP_LABEL_ZOOM or _combat_locked() or not rts_attack_active:
+	if camera_zoom < MAP_LABEL_ZOOM or _combat_locked() or (not rts_attack_active and not _manual_controls_available()):
 		return
 	if is_instance_valid(settings_layer) or is_instance_valid(hangar_layer) or get_viewport().gui_get_hovered_control() != null:
 		return
@@ -4311,15 +4614,6 @@ func _draw_aim_indicators(size: Vector2) -> void:
 		draw_line(start, tip, line_color, 1.0, true)
 		draw_arc(tip, 5.0, 0.0, TAU, 20, color, 1.5, true)
 
-func _draw_mining_beams() -> void:
-	if not mining or mining_asteroid < 0 or mining_asteroid >= asteroids.size():
-		return
-	var asteroid: Dictionary = asteroids[mining_asteroid]
-	for part in cached_turret_mounts:
-		if part.get("turret", "") != "miner" or not _turret_is_aimed(part, asteroid.position):
-			continue
-		_draw_mining_beam(_turret_world_position(part), asteroid)
-
 func _fleet_mining_target(ship: Dictionary) -> Dictionary:
 	if ship.orders.is_empty():
 		return {}
@@ -4329,7 +4623,13 @@ func _fleet_mining_target(ship: Dictionary) -> Dictionary:
 	var rock: Dictionary = live_rocks.get(order.target_entity_id, {})
 	return rock if rock.get("iron", 0) > 0 else {}
 
-func _draw_fleet_mining_beams() -> void:
+func _update_mining_effects(view: Rect2) -> void:
+	mining_effects.reset_frame()
+	if mining and mining_asteroid >= 0 and mining_asteroid < asteroids.size():
+		var asteroid: Dictionary = asteroids[mining_asteroid]
+		for part in cached_turret_mounts:
+			if part.get("turret", "") == "miner" and _turret_is_aimed(part, asteroid.position):
+				mining_effects.add_beam(_turret_world_position(part), MODULES.MINING_TURRET_MUZZLE_OFFSET * cached_ship_scale, asteroid, view)
 	for ship_id in fleet_views:
 		var ship := ship_registry.find(ship_id)
 		var rock := _fleet_mining_target(ship)
@@ -4341,14 +4641,8 @@ func _draw_fleet_mining_beams() -> void:
 		for slot in ship.fleet_stats.slots:
 			if slot.type == "miner":
 				var mount := LOADOUT.local_position(slot, bounds, ship.ship_scale)
-				_draw_mining_beam(position + mount.rotated(rotation), rock)
-
-func _draw_mining_beam(start: Vector2, asteroid: Dictionary) -> void:
-	var direction: Vector2 = (asteroid.position - start).normalized()
-	var tip: Vector2 = asteroid.position - direction * asteroid.radius * 0.75
-	draw_line(start, tip, Color(0.2, 0.8, 1.0, 0.25), 11.0, true)
-	draw_line(start, tip, Color(0.65, 0.96, 1.0, 0.95), 3.0, true)
-	draw_circle(tip, 5.0 + sin(elapsed * 18.0) * 2.0, Color(0.8, 0.98, 1.0, 0.85))
+				mining_effects.add_beam(position + mount.rotated(rotation), MODULES.MINING_TURRET_MUZZLE_OFFSET * ship.ship_scale, rock, view)
+	mining_effects.animate_rocks(elapsed)
 
 func _turret_world_position(part: Dictionary) -> Vector2:
 	_ensure_ship_cache()
@@ -4590,9 +4884,17 @@ func _draw_enemy_exhaust(canvas: CanvasItem, enemy: Dictionary) -> void:
 func _draw_enemy_hull(canvas: CanvasItem, enemy: Dictionary, index: int) -> void:
 	var scale_factor: float = enemy.get("ship_scale", ENEMY_PART_SCALE)
 	var glass: Dictionary = enemy.get("glass", {})
+	var tiled_hull: ArrayMesh = enemy.tiled_hull
+	if tiled_hull != null:
+		canvas.draw_mesh(tiled_hull, MODULES.hull_mesh_texture(tiled_hull))
+	var glowing := (canvas as ShipVisual).has_shield_glow
 	for module in enemy.exterior:
-		MODULES.draw_part(canvas, module.part, module.offset, scale_factor, 1.0, Color.WHITE, 1.0, false, glass)
-		_draw_part_shield_glow(canvas, module.part, module.offset, enemy.dimensions, scale_factor, index, false, 0.0, 0.0, glass)
+		if tiled_hull != null and module.part.type in MODULES.TILED_HULL_TYPES:
+			MODULES.draw_decals(canvas, module.part, module.offset, scale_factor)
+		else:
+			MODULES.draw_part(canvas, module.part, module.offset, scale_factor, 1.0, Color.WHITE, 1.0, false, glass)
+		if glowing:
+			_draw_part_shield_glow(canvas, module.part, module.offset, enemy.dimensions, scale_factor, index, false, 0.0, 0.0, glass)
 	for module in enemy.get("decorations", []):
 		MODULES.draw_part(canvas, module.part, module.offset, scale_factor)
 
@@ -4605,6 +4907,7 @@ func _draw_enemy_turrets(canvas: CanvasItem, enemy: Dictionary, index: int) -> v
 		_draw_part_shield_glow(canvas, mount.part, mount.offset, enemy.dimensions, scale_factor, index, true, turret_angle, recoil)
 
 func _draw_enemy_effects(canvas: CanvasItem, enemy: Dictionary, index: int) -> void:
+	MODULES.draw_ship_lights(canvas, enemy.get("lights", []), elapsed)
 	var turret_angle := angle_difference(enemy.heading, enemy.aim_angle)
 	var scale_factor: float = enemy.get("ship_scale", ENEMY_PART_SCALE)
 	for mount in enemy.turrets:
@@ -4634,13 +4937,16 @@ func _draw_custom_ship(canvas: CanvasItem) -> void:
 	var center := cached_ship_bounds.get_center()
 	var ship_scale := cached_ship_scale
 	if cached_tiled_hull != null:
-		canvas.draw_mesh(cached_tiled_hull, MODULES.HULL_TEXTURES.retro_plain)
+		canvas.draw_mesh(cached_tiled_hull, MODULES.hull_mesh_texture(cached_tiled_hull))
 	for index in range(custom_parts.size()):
 		var part: Dictionary = custom_parts[index]
-		if not MODULES.is_exterior_structure(part) or part.type in MODULES.TILED_HULL_TYPES:
+		if not MODULES.is_exterior_structure(part):
 			continue
 		var position := (MODULES.part_position(part) - center) * ship_scale
-		MODULES.draw_part(canvas, part, position, ship_scale, 1.0, Color.WHITE, 1.0, true, cached_window_context)
+		if part.type in MODULES.TILED_HULL_TYPES:
+			MODULES.draw_decals(canvas, part, position, ship_scale)
+		else:
+			MODULES.draw_part(canvas, part, position, ship_scale, 1.0, Color.WHITE, 1.0, true, cached_window_context)
 		if cached_armour_borders.has(index):
 			_draw_player_armour_border(canvas, part, index, center, ship_scale)
 	for index in cached_armour_borders:
@@ -4681,11 +4987,14 @@ func _draw_player_armour_border(canvas: CanvasItem, part: Dictionary, index: int
 	var origin := Vector2.ONE * (cell_size - MODULES.CELL) * 0.5
 	MODULES.draw_armour_border(canvas, cached_armour_borders[index], (origin - center) * ship_scale, cell_size * ship_scale)
 
-func _draw_player_details(canvas: CanvasItem) -> void:
+func _draw_player_decorations(canvas: CanvasItem) -> void:
 	var center := cached_ship_bounds.get_center()
 	for detail: Dictionary in cached_ship_decorations:
 		var brightness := MODULES.navigation_light_brightness(elapsed) if detail.type == "navigation_lights" else 1.0
 		MODULES.draw_part(canvas, detail, (MODULES.part_position(detail) - center) * cached_ship_scale, cached_ship_scale, 1.0, Color.WHITE, brightness)
+
+func _draw_player_details(canvas: CanvasItem) -> void:
+	_draw_player_decorations(canvas)
 	# Mounts belong to the detail pass so hull tiles and windows cannot cover them.
 	for mount in cached_turret_mounts:
 		var turret_angle := _turret_angle(mount) - heading
@@ -4737,6 +5046,7 @@ func _draw_hyperjump_bow(canvas: CanvasItem) -> void:
 		canvas.draw_polyline(points, Color(1.0, 0.75, 0.38, opacity * 0.8), 1.5 * cached_ship_scale, true)
 
 func _draw_player_effects(canvas: CanvasItem) -> void:
+	MODULES.draw_ship_lights(canvas, cached_ship_light_art, elapsed)
 	if hyperjump_time >= 0.0:
 		_draw_hyperjump_bow(canvas)
 	if not player_machine_gun_shots.is_empty() or not player_rocket_launches.is_empty():

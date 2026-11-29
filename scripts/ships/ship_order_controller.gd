@@ -39,7 +39,8 @@ func _move(ship: Dictionary, order: Dictionary, profile: Dictionary, delta: floa
 		QUEUE.finish(ship, "completed", "Destination reached.")
 	elif _track_progress(order, distance, delta):
 		order.stage = "travel"
-		ship.navigation = {"mode": "move", "target": order.target_position}
+		ship.navigation = {"mode": "move", "target": order.target_position,
+			"group_avoidance": order.parameters.get("group_avoidance", false)}
 	else:
 		QUEUE.finish(ship, "failed", "No progress toward destination.")
 

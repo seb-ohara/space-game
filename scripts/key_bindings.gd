@@ -2,20 +2,18 @@ extends RefCounted
 
 const GENERAL := "General"
 const FLIGHT := "Flight"
+const MANUAL := "Manual Flight"
+const STRATEGY := "Fleet Command"
 const BUILDER := "Ship Builder"
 const MODIFIERS := [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META]
 const ACTIONS := {
 	"game_back": ["Menu / back / cancel", GENERAL, [{"key": KEY_ESCAPE}]],
-	"camera_pan_up": ["Pan camera up", FLIGHT, [{"key": KEY_W}], true],
-	"camera_pan_down": ["Pan camera down", FLIGHT, [{"key": KEY_S}], true],
-	"camera_pan_left": ["Pan camera left", FLIGHT, [{"key": KEY_A}], true],
-	"camera_pan_right": ["Pan camera right", FLIGHT, [{"key": KEY_D}], true],
+	"flight_toggle_manual": ["Switch manual flight / fleet command", FLIGHT, [{"key": KEY_C}]],
 	"boost_recenter": ["Recenter camera (alternate)", FLIGHT, [{"key": KEY_SPACE}]],
 	"recenter": ["Recenter camera", FLIGHT, [{"key": KEY_F}]],
 	"flight_zoom_in": ["Zoom in", FLIGHT, [{"mouse": MOUSE_BUTTON_WHEEL_UP}]],
 	"flight_zoom_out": ["Zoom out", FLIGHT, [{"mouse": MOUSE_BUTTON_WHEEL_DOWN}]],
 	"flight_pan_drag": ["Drag camera", FLIGHT, [{"mouse": MOUSE_BUTTON_LEFT, "mods": KEY_MASK_SHIFT}], true],
-	"flight_select": ["Select / drag-select", FLIGHT, [{"mouse": MOUSE_BUTTON_LEFT}], true],
 	"flight_order": ["Issue order / choose target", FLIGHT, [{"mouse": MOUSE_BUTTON_RIGHT}]],
 	"flight_queue": ["Queue order", FLIGHT, [{"mouse": MOUSE_BUTTON_RIGHT, "mods": KEY_MASK_SHIFT}]],
 	"flight_radial": ["Open command wheel", FLIGHT, [{"mouse": MOUSE_BUTTON_MIDDLE}]],
@@ -26,6 +24,16 @@ const ACTIONS := {
 	"weapon_4": ["Select rocket", FLIGHT, [{"key": KEY_4}]],
 	"weapon_5": ["Select railgun", FLIGHT, [{"key": KEY_5}]],
 	"flight_debug": ["Toggle debug test flight", FLIGHT, [{"key": KEY_F8}]],
+	"camera_pan_up": ["Pan camera up", STRATEGY, [{"key": KEY_W}], true],
+	"camera_pan_down": ["Pan camera down", STRATEGY, [{"key": KEY_S}], true],
+	"camera_pan_left": ["Pan camera left", STRATEGY, [{"key": KEY_A}], true],
+	"camera_pan_right": ["Pan camera right", STRATEGY, [{"key": KEY_D}], true],
+	"flight_select": ["Select / drag-select", STRATEGY, [{"mouse": MOUSE_BUTTON_LEFT}], true],
+	"manual_thrust": ["Forward thrust", MANUAL, [{"key": KEY_W}], true],
+	"manual_brake": ["Brake", MANUAL, [{"key": KEY_S}], true],
+	"manual_turn_left": ["Turn ship left", MANUAL, [{"key": KEY_A}], true],
+	"manual_turn_right": ["Turn ship right", MANUAL, [{"key": KEY_D}], true],
+	"manual_fire": ["Fire selected weapon", MANUAL, [{"mouse": MOUSE_BUTTON_LEFT}], true],
 	"builder_place": ["Place / paint / select", BUILDER, [{"mouse": MOUSE_BUTTON_LEFT}], true],
 	"builder_resize": ["Resize / repeat placement", BUILDER, [{"mouse": MOUSE_BUTTON_LEFT, "mods": KEY_MASK_SHIFT}], true],
 	"builder_erase": ["Erase", BUILDER, [{"mouse": MOUSE_BUTTON_RIGHT}], true],
@@ -93,7 +101,9 @@ static func conflict(action: String, event: InputEvent) -> String:
 		if other == action or not InputMap.has_action(other):
 			continue
 		var scope: String = ACTIONS[other][1]
-		if scope != ACTIONS[action][1] and scope != GENERAL and ACTIONS[action][1] != GENERAL:
+		var action_scope: String = ACTIONS[action][1]
+		var shared_flight := (scope == FLIGHT and action_scope in [MANUAL, STRATEGY]) or (action_scope == FLIGHT and scope in [MANUAL, STRATEGY])
+		if scope != action_scope and scope != GENERAL and action_scope != GENERAL and not shared_flight:
 			continue
 		for binding in InputMap.action_get_events(other):
 			if describe(binding) == data:

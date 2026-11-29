@@ -31,13 +31,18 @@ static func build(parts: Array, admin: Dictionary, base: Dictionary, block_facto
 	var mounts: Array = LOADOUT.slots(admin) if admin.has("module_slots") or parts.is_empty() or not parts[0].get("fine_grid", false) else _editor_mounts(parts)
 	for slot: Dictionary in mounts:
 		match slot.type:
-			"shield": result.shield += 100.0 * float(block_factors.get("shield", {}).get("shield", 1.0))
+			"shield":
+				result.shield += 100.0 * float(block_factors.get("shield", {}).get("shield", 1.0))
+				result.crew_workload += 1.0 / MODULES.SYSTEMS_PER_CREW
 			"shield_recharge": result.shield_recharge += 2.0
 			_:
 				if slot.type in SLOT_WEAPONS:
+					result.crew_workload += 1.0 / MODULES.SYSTEMS_PER_CREW
 					result.mining += MODULES.block_stat(slot.type, "mining", block_factors)
 					var weapon_type: String = slot.get("visual_type", slot.type)
 					result.weapon += MODULES.block_stat(weapon_type, "weapon", block_factors)
+	if not parts.is_empty():
+		result.crew_required = MODULES.crew_required(result.crew_workload)
 	result.slots = mounts
 	result.has_command_deck = MODULES.has_command_deck(parts)
 	result.normal_speed = float(result.speed) * float(base.speed)

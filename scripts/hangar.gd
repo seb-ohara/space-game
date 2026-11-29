@@ -25,6 +25,8 @@ var preview: Control
 var preview_name: Label
 var preview_dimensions: Label
 var preview_readiness: Label
+var preview_art := {}
+var last_light_phase := false
 var library_designs: Array[Dictionary] = []
 var confirmation: ConfirmationDialog
 var confirm_action: Callable
@@ -175,6 +177,7 @@ func _selected_design() -> Dictionary:
 	return {} if selected.is_empty() else library_designs[selected[0]]
 
 func _update_library_buttons() -> void:
+	preview_art.clear()
 	var design := _selected_design()
 	var selected := not design.is_empty()
 	open_button.disabled = not selected
@@ -182,7 +185,7 @@ func _update_library_buttons() -> void:
 	preview_name.text = design.name if selected else "No saved designs yet"
 	if selected:
 		var dimensions := MODULES.design_dimensions_meters(design.parts)
-		preview_dimensions.text = "%s  •  %.1f m long × %.1f m wide  •  %d parts" % [RANDOMIZER.class_for_length(dimensions.y), dimensions.y, dimensions.x, design.parts.size()]
+		preview_dimensions.text = "%s  •  %.1f m long × %.1f m wide  •  %d parts" % [RANDOMIZER.class_for_design(design.parts, dimensions.y), dimensions.y, dimensions.x, design.parts.size()]
 		var issue := MODULES.validate(design.parts)
 		preview_readiness.text = "Flight-ready" if issue.is_empty() else "Draft  •  " + issue
 		preview_readiness.add_theme_color_override("font_color", MENU_STYLE.ACCENT if issue.is_empty() else MENU_STYLE.MUTED)
@@ -190,6 +193,14 @@ func _update_library_buttons() -> void:
 		preview_dimensions.text = "Save a build from the editor to see it here."
 		preview_readiness.text = ""
 	preview.queue_redraw()
+
+func _process(_delta: float) -> void:
+	if not library_panel.visible or not preview_art.get("blinks", false):
+		return
+	var phase := MODULES.light_phase(Time.get_ticks_msec() / 1000.0)
+	if phase != last_light_phase:
+		last_light_phase = phase
+		preview.queue_redraw()
 
 func _draw_library_preview() -> void:
 	var design := _selected_design()
@@ -200,16 +211,31 @@ func _draw_library_preview() -> void:
 	var center := bounds.get_center()
 	var available := (preview.size - Vector2(28, 28)).max(Vector2.ONE)
 	var scale_factor := minf(available.x / maxf(bounds.size.x, 1.0), available.y / maxf(bounds.size.y, 1.0))
-	var glass := MODULES.window_render_context(parts)
+	preview.draw_set_transform(preview.size * 0.5)
+	if preview_art.is_empty() or preview_art.scale != scale_factor:
+		# Keep mesh resources alive for the retained CanvasItem draw commands.
+		preview_art = {"scale": scale_factor, "glass": MODULES.window_render_context(parts),
+			"mesh": MODULES.tiled_hull_mesh(parts, center, scale_factor),
+			"lights": MODULES.ship_light_art(parts, center, scale_factor), "blinks": MODULES.has_blinking_lights(parts)}
+	var glass: Dictionary = preview_art.glass
+	var mesh: ArrayMesh = preview_art.mesh
+	if mesh != null:
+		preview.draw_mesh(mesh, MODULES.hull_mesh_texture(mesh))
 	for part: Dictionary in parts:
 		if not MODULES.is_interior(part) and not MODULES.is_decoration(part):
-			MODULES.draw_part(preview, part, preview.size * 0.5 + (MODULES.part_position(part) - center) * scale_factor, scale_factor, 1.0, Color.WHITE, 1.0, false, glass)
+			var offset := (MODULES.part_position(part) - center) * scale_factor
+			if mesh != null and part.type in MODULES.TILED_HULL_TYPES:
+				MODULES.draw_decals(preview, part, offset, scale_factor)
+			else:
+				MODULES.draw_part(preview, part, offset, scale_factor, 1.0, Color.WHITE, 1.0, false, glass)
 	for part: Dictionary in parts:
 		if MODULES.is_decoration(part):
-			MODULES.draw_part(preview, part, preview.size * 0.5 + (MODULES.part_position(part) - center) * scale_factor, scale_factor)
+			MODULES.draw_part(preview, part, (MODULES.part_position(part) - center) * scale_factor, scale_factor)
 	for part: Dictionary in parts:
 		if part.has("turret"):
-			MODULES.draw_mounted_turret(preview, part.turret, preview.size * 0.5 + (MODULES.mount_position(part) - center) * scale_factor, scale_factor)
+			MODULES.draw_mounted_turret(preview, part.turret, (MODULES.mount_position(part) - center) * scale_factor, scale_factor)
+	MODULES.draw_ship_lights(preview, preview_art.lights, Time.get_ticks_msec() / 1000.0)
+	preview.draw_set_transform(Vector2.ZERO)
 
 func _resume_editing() -> void:
 	library_panel.hide()
@@ -222,7 +248,7 @@ func _open_selected() -> void:
 		_request_open(design.parts, design.name)
 
 func _request_open(parts: Array, design_name := "") -> void:
-	if builder.parts != builder.saved_parts:
+	if builder.has_unsaved_changes():
 		_confirm("Discard the unsaved changes to this design?", "Discard and open", _open_builder.bind(parts, design_name))
 	else:
 		_open_builder(parts, design_name)

@@ -71,8 +71,11 @@ static func bake(material: ShaderMaterial, parts: Array, bounds: Rect2, part_sca
 				var half := span * 0.5
 				polygons = [PackedVector2Array([texture_center + Vector2(-half.x, -half.y), texture_center + Vector2(half.x, -half.y), texture_center + Vector2(half.x, half.y), texture_center + Vector2(-half.x, half.y)])]
 			var height := COCKPIT_HEIGHT if kind in ["cockpit", "armour_panel", "radar_dish"] else DETAIL_HEIGHT
-			if kind in MODULES.SURFACE_DECORATIONS:
-				height = DECK_HEIGHT + 10 if kind == "rivet" else DECK_HEIGHT + 18
+			match kind:
+				"rivet": height = DECK_HEIGHT + 10
+				"vent": height = DECK_HEIGHT + 18
+				"lattice_strut", "scaffold": height = DECK_HEIGHT + 48
+				"comms_relay": height = COCKPIT_HEIGHT
 			for polygon in polygons:
 				if kind == "cockpit":
 					_stamp(heights, size, area.position, texel_size, polygon, DECK_HEIGHT)

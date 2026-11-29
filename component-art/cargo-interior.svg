@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <!-- Recessed deck and doorway thresholds. The aisle runs through adjoining bays. -->
+  <path fill="#18252e" d="M0 0h96v96H0z"/>
+  <path fill="#30444d" d="M7 4h82v88H7z"/>
+  <path fill="#202e37" d="M8 8h30v80H8zm50 0h30v80H58z"/>
+  <path fill="#3c515a" d="M39 0h18v96H39z"/>
+  <path stroke="#59717b" stroke-width="1" d="M39 24h18M39 48h18M39 72h18"/>
+  <path fill="#526972" d="M38 0h20v5H38zm0 91h20v5H38z"/>
+  <path stroke="#d3a75d" stroke-width="2" stroke-dasharray="4 5" d="M39 7v82m18-82v82"/>
+  <!-- Rack rails and four cargo cases, with shadows offset from their lids. -->
+  <path fill="#0f1c23" d="M8 8h28v80H8zm52 0h28v80H60z"/>
+  <path fill="#435a64" d="M8 8h3v80H8zm25 0h3v80h-3zm27 0h3v80h-3zm25 0h3v80h-3zM8 45h28v6H8zm52 0h28v6H60z"/>
+  <path fill="#806545" d="M14 12h15l4 4v25l-4 3H14l-3-3V16zm0 40h15l4 4v25l-4 3H14l-3-3V56z"/>
+  <path fill="#466467" d="M66 12h15l4 4v25l-4 3H66l-3-3V16zm0 40h15l4 4v25l-4 3H66l-3-3V56z"/>
+  <path fill="#c19c68" d="M14 12h15l2 3v22l-3 3H14l-3-3V16zm0 40h15l2 3v22l-3 3H14l-3-3V56z"/>
+  <path fill="#7f9c9a" d="M66 12h15l2 3v22l-3 3H66l-3-3V16zm0 40h15l2 3v22l-3 3H66l-3-3V56z"/>
+  <path fill="#283842" d="M15 12h3v28h-3zm10 0h3v28h-3zm-10 40h3v28h-3zm10 0h3v28h-3zm42-40h3v28h-3zm10 0h3v28h-3zM67 52h3v28h-3zm10 0h3v28h-3z"/>
+  <path fill="#e2dcc5" d="M19 18h5v4h-5zm0 40h5v4h-5zm52-40h5v4h-5zm0 40h5v4h-5z"/>
+  <path stroke="#6a8089" stroke-width="2" d="M4 5v86M92 5v86M7 4h26m30 0h26M7 92h26m30 0h26"/>
+</svg>

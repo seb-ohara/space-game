@@ -3,10 +3,13 @@ extends RefCounted
 ## half-width as a fraction of length); stretched wedges join the stations.
 
 const MODULES := preload("res://scripts/ship_modules.gd")
-const CLASS_NAMES := ["Fighter", "Gunship", "Corvette", "Frigate", "Destroyer", "Cruiser", "Battleship", "Capital Ship"]
-# Inclusive ranges, in half-metre blueprint cells. 200 m belongs to Capital.
-const RANGES := [Vector2i(20, 44), Vector2i(46, 70), Vector2i(72, 100), Vector2i(110, 140),
-	Vector2i(142, 170), Vector2i(172, 200), Vector2i(220, 399), Vector2i(400, 600)]
+const CLASS_NAMES := ["Fighter", "Gunship", "Corvette", "Frigate", "Destroyer", "Cruiser", "Battleship", "Capital Ship",
+	"Small Freighter", "Medium Freighter", "Large Freighter", "Mining Ship"]
+const COMBAT_COUNT := 8
+const MINING_CLASS := 11
+const RANGES := [Vector2i(10, 25), Vector2i(25, 60), Vector2i(60, 120), Vector2i(120, 220),
+	Vector2i(220, 400), Vector2i(400, 600), Vector2i(600, 1000), Vector2i(1000, 1500),
+	Vector2i(50, 120), Vector2i(120, 200), Vector2i(200, 500), Vector2i(40, 500)]
 const FAMILIES := [
 	[["Delta", [0,.10, .22,.14, .57,.34, .74,.30, 1,.17], false],
 	 ["Twin-tail", [0,.13, .31,.20, .47,.38, .72,.30, 1,.26], true]],
@@ -24,6 +27,14 @@ const FAMILIES := [
 	 ["Rampart", [0,.20, .17,.32, .40,.32, .49,.25, .66,.28, .86,.28, 1,.25], true]],
 	[["Ark", [0,.09, .12,.19, .26,.19, .40,.36, .58,.36, .68,.26, .88,.30, 1,.28], true],
 	 ["Monolith", [0,.19, .15,.26, .33,.26, .47,.34, .62,.34, .76,.27, .89,.33, 1,.28], true]],
+	[["Courier", [0,.12, .16,.20, .28,.30, .75,.30, 1,.20], false],
+	 ["Box Hauler", [0,.14, .18,.16, .30,.25, .85,.25, 1,.22], false]],
+	[["Caravan", [0,.15, .14,.22, .30,.32, .72,.32, .89,.24, 1,.24], true],
+	 ["Wayfarer", [0,.09, .21,.19, .32,.27, .76,.27, 1,.21], false]],
+	[["Barge", [0,.20, .15,.26, .26,.34, .84,.34, 1,.27], false],
+	 ["Atlas", [0,.11, .18,.24, .35,.35, .67,.35, .82,.27, 1,.24], true]],
+	[["Prospector", [0,.19, .19,.34, .47,.34, .67,.22, 1,.23], true],
+	 ["Excavator", [0,.25, .16,.40, .34,.40, .60,.27, .82,.26, 1,.21], false]],
 ]
 const PALETTES := [
 	["8d9fa8", "506b79", "d4a861", "bacad0"], ["929e94", "445f58", "d79957", "c4c9b4"],
@@ -33,25 +44,53 @@ const RAIDER_PALETTES := [["956b67", "60434a", "ce9464", "b98a7c"], ["838997", "
 const MID_X := 2 # The half-open coordinate of the builder's symmetry axis.
 const SLOT := 4
 
-static func class_for_length(length: float) -> String:
-	for index in RANGES.size():
+static func _class_index(length: float, first: int, end: int) -> int:
+	# At a shared boundary, use the larger class within that role.
+	for index in range(end - 1, first - 1, -1):
 		var band: Vector2i = RANGES[index]
-		if length >= band.x * MODULES.FINE_CELL_METERS and length <= band.y * MODULES.FINE_CELL_METERS:
+		if length >= band.x and length <= band.y:
+			return index
+	return -1
+
+static func class_for_length(length: float) -> String:
+	var index := _class_index(length, 0, COMBAT_COUNT)
+	return CLASS_NAMES[index] if index >= 0 else ("Custom" if length > 0.0 else "—")
+
+static func class_for_design(parts: Array, length: float) -> String:
+	# Length alone can't distinguish combat and industrial hulls. Use installed gear.
+	var armed := false
+	var mining := false
+	var freight := false
+	for part: Dictionary in parts:
+		var turret: String = part.get("turret", "")
+		armed = armed or (turret in MODULES.TURRETS and turret != "miner")
+		mining = mining or turret == "miner"
+		freight = freight or part.type in MODULES.CARGO_HOLD_TYPES
+	if not armed and (mining or freight):
+		var index := _class_index(length, MINING_CLASS, MINING_CLASS + 1) if mining else _class_index(length, COMBAT_COUNT, MINING_CLASS)
+		if index >= 0:
 			return CLASS_NAMES[index]
-	return "Custom" if length > 0.0 else "—"
+	return class_for_length(length)
 
 static func generate(rng: RandomNumberGenerator, class_id: int, raider := false) -> Dictionary:
-	class_id = clampi(class_id, 0, RANGES.size() - 1)
+	class_id = clampi(class_id, 0, COMBAT_COUNT - 1 if raider else RANGES.size() - 1)
 	var band: Vector2i = RANGES[class_id]
+	var industrial := class_id >= COMBAT_COUNT
+	var mining := class_id == MINING_CLASS
+	var tier := (class_id - COMBAT_COUNT + 2 if not mining else 3) if industrial else class_id
 	var family: Array = FAMILIES[class_id][rng.randi_range(0, int(FAMILIES[class_id].size()) - 1)]
 	var colors: Array = RAIDER_PALETTES if raider else PALETTES
 	var palette: Array = colors[rng.randi_range(0, colors.size() - 1)]
-	var length := rng.randi_range(band.x, band.y)
+	var min_cells := roundi(band.x / MODULES.FINE_CELL_METERS)
+	var max_cells := roundi(band.y / MODULES.FINE_CELL_METERS)
+	if class_id + 1 < RANGES.size() and RANGES[class_id + 1].x == band.y:
+		max_cells -= 1
+	var length := rng.randi_range(min_cells, max_cells)
 	var profile: Array = family[1]
 	var beam := rng.randf_range(0.87, 1.13)
 	var rake := rng.randf_range(-0.16, 0.16)
 	var stern_half := maxi(4, roundi(length * float(profile[-1]) * beam))
-	var pair_count := 1 if class_id < 4 else 2 if class_id < 6 else 3
+	var pair_count := 1 if tier < 4 else 2 if tier < 6 else 3
 	# Allow real engine banks on large designs rather than overscaling a single nozzle.
 	var engine_w := clampi(floori(float(stern_half) / (pair_count * 2.0)) / SLOT * SLOT, SLOT, 32)
 	var engine_h := clampi(roundi(length * 0.065 / SLOT) * SLOT, SLOT, 24)
@@ -102,7 +141,7 @@ static func generate(rng: RandomNumberGenerator, class_id: int, raider := false)
 
 	var weapon_types := ["laser", "machine_gun", "missile"] if class_id < 2 else ["laser", "railgun", "missile"]
 	var weapon: String = weapon_types[rng.randi_range(0, weapon_types.size() - 1)]
-	var wanted_pairs := mini(6, 1 + class_id)
+	var wanted_pairs := (2 if mining else 0) if industrial else mini(6, 1 + class_id)
 	for segment in range(1, core.size()):
 		var deck := core[segment]
 		if deck.size.x < SLOT * 3 or deck.size.y < SLOT or wanted_pairs == 0:
@@ -116,7 +155,7 @@ static func generate(rng: RandomNumberGenerator, class_id: int, raider := false)
 			var reflected := _mirror(mount)
 			if not _clear(mount, inserts) or not _clear(reflected, inserts):
 				continue
-			var fitting := weapon if wanted_pairs % 3 != 0 else "laser"
+			var fitting := "miner" if mining else (weapon if wanted_pairs % 3 != 0 else "laser")
 			if not raider and wanted_pairs == 1 and class_id in [1, 2, 3] and rng.randf() < 0.45:
 				fitting = "miner"
 			for slot in [mount, reflected]:
@@ -126,12 +165,12 @@ static func generate(rng: RandomNumberGenerator, class_id: int, raider := false)
 				parts.append(turret)
 			wanted_pairs -= 1
 	# Use a central mount if the narrowest fighter's shoulders could not fit a pair.
-	if not parts.any(func(part: Dictionary) -> bool: return part.has("turret")):
+	if (not industrial or mining) and not parts.any(func(part: Dictionary) -> bool: return part.has("turret")):
 		for deck in core:
 			var mount := Rect2i(MID_X - SLOT / 2, deck.position.y, SLOT, SLOT)
 			if deck.encloses(mount) and _clear(mount, inserts):
 				var turret := _panel("turret_base", mount)
-				turret.turret = weapon
+				turret.turret = "miner" if mining else weapon
 				parts.append(turret)
 				inserts.append(mount)
 				break
@@ -183,7 +222,7 @@ static func generate(rng: RandomNumberGenerator, class_id: int, raider := false)
 	parts.append(_panel("command_deck" if command_width == 12 else "command_station", command, "", 0, false, "interior"))
 	interior.append(command)
 	var spare := float(MODULES.stats(parts).power)
-	var shields := 1 + class_id / 3
+	var shields := 1 + tier / 3
 	for index in maxi(1, ceili((-spare + 12.0 * shields) / 45.0)):
 		if not _fit_interior(parts, "reactor", floors, interior):
 			break
@@ -191,8 +230,9 @@ static func generate(rng: RandomNumberGenerator, class_id: int, raider := false)
 	for index in mini(shields, maxi(0, floori(spare / 12.0))):
 		_fit_interior(parts, "shield", floors, interior)
 	if not raider:
-		for index in 1 + class_id / 2:
-			_fit_interior(parts, "retro_cargo", floors, interior)
+		var holds := (4 + tier * 2) if industrial else (1 + tier / 2)
+		for index in holds:
+			_fit_interior(parts, "cargo_interior", floors, interior)
 	return {"parts": parts, "family": family[0], "class": CLASS_NAMES[class_id], "length": length * MODULES.FINE_CELL_METERS}
 
 static func _panel(kind: String, area: Rect2i, paint := "", rotation := 0, flip := false, layer := "exterior") -> Dictionary:

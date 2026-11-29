@@ -2,7 +2,9 @@ extends RefCounted
 ## Transitional controller: operates on the game node, which still owns shared state.
 
 const MINIMAP_VIEW_MULTIPLIER := 4.0
-const MINIMAP_RECT := Rect2(30, 30, 280, 196)
+const MINIMAP_SIZE := Vector2(280, 196)
+const MINIMAP_INSET := 30.0
+const MINIMAP_FRAME := 8.0
 
 var game
 
@@ -15,13 +17,33 @@ static func _minimap_chart(map_rect: Rect2, view_size: Vector2, player_position:
 	var map_scale := minf(map_rect.size.x / span.x, map_rect.size.y / span.y)
 	return Transform2D(0.0, Vector2.ONE * map_scale, 0.0, map_rect.get_center() - player_position * map_scale)
 
+static func minimap_rect(view_size: Vector2) -> Rect2:
+	return Rect2(Vector2(MINIMAP_INSET, view_size.y - MINIMAP_INSET - MINIMAP_SIZE.y), MINIMAP_SIZE)
+
+func _center_banner(size: Vector2, banner_size: Vector2, top: float) -> Rect2:
+	var right_hud: Rect2 = game.flight_hud_panel.get_global_rect()
+	var left_hud: Rect2 = game.flight_telemetry_panel.get_global_rect()
+	var banner := Rect2(Vector2((size.x - banner_size.x) * 0.5, top), banner_size)
+	var left := left_hud.end.x + 12.0
+	var right := right_hud.position.x - 12.0
+	if right - left >= banner_size.x:
+		banner.position.x = clampf(banner.position.x, left, right - banner_size.x)
+	else:
+		for hud in [left_hud, right_hud]:
+			if banner.intersects(hud.grow(12.0)):
+				banner.position.y = hud.end.y + 12.0
+	return banner
+
 func _draw_hud(size: Vector2) -> void:
 	var font = ThemeDB.fallback_font
-	if game._enemy_waves_enabled() or game.wave_number > 0:
-		game.draw_rect(Rect2(Vector2(size.x / 2.0 - 120.0, 24.0), Vector2(240.0, 54.0)), Color(0.025, 0.06, 0.1, 0.88))
-		game.draw_string(font, Vector2(size.x / 2.0 - 110.0, 47.0), "WAVE %d" % game.wave_number, HORIZONTAL_ALIGNMENT_CENTER, 220.0, 16, Color("e4f5ff"))
-	var map_rect := MINIMAP_RECT
-	game.draw_rect(map_rect.grow(8), Color(0.025, 0.06, 0.1, 0.88))
+	var show_wave: bool = game._enemy_waves_enabled() or game.wave_number > 0
+	var wave_banner := Rect2()
+	if show_wave:
+		wave_banner = _center_banner(size, Vector2(240.0, 54.0), 24.0)
+		game.draw_rect(wave_banner, Color(0.025, 0.06, 0.1, 0.88))
+		game.draw_string(font, wave_banner.position + Vector2(10.0, 23.0), "WAVE %d" % game.wave_number, HORIZONTAL_ALIGNMENT_CENTER, 220.0, 16, Color("e4f5ff"))
+	var map_rect := minimap_rect(size)
+	game.draw_rect(map_rect.grow(MINIMAP_FRAME), Color(0.025, 0.06, 0.1, 0.88))
 	game.draw_rect(map_rect, Color(0.05, 0.11, 0.16, 0.95))
 	for i in range(1, 4):
 		var x = map_rect.position.x + map_rect.size.x * i / 4.0
@@ -60,16 +82,16 @@ func _draw_hud(size: Vector2) -> void:
 	var wave_status = "%d NEUTRAL  ·  %d HOSTILE" % [neutral_count, hostile_count]
 	if game.enemy_wave_timer >= 0.0:
 		wave_status = "NEXT WAVE IN %d" % int(ceil(game.enemy_wave_timer))
-	if game._enemy_waves_enabled() or game.wave_number > 0:
-		game.draw_string(font, Vector2(size.x / 2.0 - 110.0, 67.0), wave_status, HORIZONTAL_ALIGNMENT_CENTER, 220.0, 11, Color("91aebe"))
+	if show_wave:
+		game.draw_string(font, wave_banner.position + Vector2(10.0, 43.0), wave_status, HORIZONTAL_ALIGNMENT_CENTER, 220.0, 11, Color("91aebe"))
 	if game.hyperjump_time >= 0.0 or game.elapsed < game.hyperjump_arrival_until:
 		var nearby_system = game.solar_system.nearest_system(game.ship_position)
 		var navigation_text = "Arrived in %s" % game.solar_system.systems[nearby_system].name
 		if game.hyperjump_time >= 0.0:
 			navigation_text = "Hyperjump to %s" % game.solar_system.systems[game.hyperjump_destination].name
-		var navigation_position = Vector2(size.x * 0.5 - 170.0, 92.0)
-		game.draw_rect(Rect2(navigation_position, Vector2(340.0, 38.0)), Color("102434"))
-		game.draw_string(font, navigation_position + Vector2(0.0, 25.0), navigation_text, HORIZONTAL_ALIGNMENT_CENTER, 340.0, 16, game.HYPERJUMP_COLOR)
+		var navigation_banner := _center_banner(size, Vector2(340.0, 38.0), maxf(92.0, wave_banner.end.y + 14.0))
+		game.draw_rect(navigation_banner, Color("102434"))
+		game.draw_string(font, navigation_banner.position + Vector2(0.0, 25.0), navigation_text, HORIZONTAL_ALIGNMENT_CENTER, navigation_banner.size.x, 16, game.HYPERJUMP_COLOR)
 	var player_on_map := map_rect.get_center()
 	if game.hyperjump_time >= 0.0:
 		var route := chart * (game.hyperjump_arrival as Vector2) - player_on_map
@@ -84,32 +106,41 @@ func _draw_hud(size: Vector2) -> void:
 		var navigation_hint := order_label + " TO ISSUE ORDERS"
 		if game.sustained_boost_enabled:
 			navigation_hint = "BOOST  ·  " + order_label + (" TO CHANGE DESTINATION" if game.boost_destination_active else " A DESTINATION")
-		game.draw_string(font, Vector2(30, size.y - 211), navigation_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("a6bce8"))
-	var bar_left = Vector2(30, size.y - 136)
-	game.draw_rect(Rect2(bar_left + Vector2(-10, -24), Vector2(290, 82)), Color(0.025, 0.06, 0.1, 0.88))
-	game.draw_string(font, bar_left + Vector2(0, -5), "SHIELD", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("8bcfff"))
-	game.draw_rect(Rect2(bar_left, Vector2(250, 12)), Color("122b40"))
-	game.draw_rect(Rect2(bar_left, Vector2(250.0 * game.player_shield / maxf(game._player_max_shield(), 1.0), 12)), Color("4caeff"))
-	game.draw_string(font, bar_left + Vector2(0, 31), "HULL", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("dce9e8"))
-	game.draw_rect(Rect2(bar_left + Vector2(0, 36), Vector2(250, 12)), Color("302025"))
-	game.draw_rect(Rect2(bar_left + Vector2(0, 36), Vector2(250.0 * game.player_hull / maxf(game._player_max_hull(), 1.0), 12)), Color("d76d69"))
-	game.draw_string(font, bar_left + Vector2(253, 11), "%d" % int(ceil(game.player_shield)), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("a9dcff"))
-	game.draw_string(font, bar_left + Vector2(253, 47), "%d" % int(ceil(game.player_hull)), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("f0c6c1"))
+		var show_pilot_hint: bool = game.manual_flight and not game._combat_locked()
+		var hint_position := map_rect.position - Vector2(0.0, MINIMAP_FRAME + 8.0)
+		game.draw_string(font, hint_position - Vector2(0.0, 18.0 if show_pilot_hint else 0.0), navigation_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("a6bce8"))
+		if show_pilot_hint:
+			var bindings = game.KEY_BINDINGS
+			var pilot_hint := "%s THRUST  ·  %s BRAKE  ·  %s / %s TURN  ·  %s FIRE" % [
+				bindings.label("manual_thrust"), bindings.label("manual_brake"), bindings.label("manual_turn_left"),
+				bindings.label("manual_turn_right"), bindings.label("manual_fire").to_upper()]
+			game.draw_string(font, hint_position, pilot_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("a6bce8"))
+	game._draw_resources(size, font)
+
+func refresh_telemetry() -> void:
 	var weapon_name: String = game.WEAPON_SLOTS[game.selected_weapon - 1].name
-	var weapon_color = Color("ffd078")
+	var weapon_color := Color("ffd078")
 	if game.selected_weapon == 3 and game.cached_turret_mounts.any(func(mount: Dictionary) -> bool: return mount.turret == game.MODULES.CRUISER_MACHINE_LASER):
 		weapon_name = "MACHINE LASER"
 		weapon_color = game.CRUISER_LASER_COLOR
-	game.draw_string(font, Vector2(size.x - 235, 170), "WEAPON %d: %s" % [game.selected_weapon, weapon_name], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, weapon_color)
-	game._draw_resources(size, font)
-	var speed_text = game._format_speed(game.velocity.length())
-	game.draw_string(font, Vector2(size.x - 230, 102), speed_text, HORIZONTAL_ALIGNMENT_RIGHT, 200, 24, Color("d9e9f3"))
-	game.draw_string(font, Vector2(size.x - 230, 120), "SPEED (SCALED)", HORIZONTAL_ALIGNMENT_RIGHT, 200, 10, Color("7192a7"))
+	game.weapon_label.text = "WEAPON %d: %s" % [game.selected_weapon, weapon_name]
+	if game.weapon_label.get_theme_color("font_color") != weapon_color:
+		game.weapon_label.add_theme_color_override("font_color", weapon_color)
+	game.credits_label.text = "CREDITS  %d" % game.missions.board.credits
+	_refresh_status_bar(game.shield_readout, game.player_shield, game._player_max_shield())
+	_refresh_status_bar(game.hull_readout, game.player_hull, game._player_max_hull())
+	game.speed_label.text = game._format_speed(game.velocity.length())
 	if game.debug_sandbox:
 		var average: String = game._format_speed(game.debug_tuning.average_speed())
 		var peak: String = game._format_speed(game.debug_tuning.peak_speed)
-		game.draw_string(font, Vector2(size.x - 310, 140), "AVG (5 SIM S) %s  ·  PEAK %s" % [average, peak], HORIZONTAL_ALIGNMENT_RIGHT, 280, 11, Color("a9c5d8"))
-		game.draw_string(font, Vector2(size.x - 310, 156), "TURN %+.1f°/s  ·  THROTTLE %.0f%%" % [rad_to_deg(game.angular_velocity), game.thrust * 100.0], HORIZONTAL_ALIGNMENT_RIGHT, 280, 11, Color("a9c5d8"))
+		game.debug_speed_label.text = "AVG (5 SIM S) %s  ·  PEAK %s" % [average, peak]
+		game.debug_turn_label.text = "TURN %+.1f°/s  ·  THROTTLE %.0f%%" % [rad_to_deg(game.angular_velocity), game.thrust * 100.0]
+
+func _refresh_status_bar(readout: Dictionary, value: float, capacity: float) -> void:
+	var bar: ProgressBar = readout.bar
+	bar.max_value = maxf(capacity, 1.0)
+	bar.value = value
+	readout.amount.text = str(ceili(value))
 
 func _format_speed(world_units_per_second: float) -> String:
 	var metres_per_second = world_units_per_second / game.MODULES.WORLD_UNITS_PER_METER * game.DISPLAY_SPEED_SCALE

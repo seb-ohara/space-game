@@ -160,10 +160,10 @@ func _check_editor_start(map: Dictionary, legacy_parts: Array) -> String:
 	builder.design_dialog.confirmed.emit()
 	assert(LIBRARY.read()["My Design"] == original)
 	builder.design_dialog.confirmed.emit()
-	assert(not builder.design_dialog.visible and builder.saved_parts == builder.parts)
+	assert(not builder.design_dialog.visible and builder.saved_parts == builder._packed_design())
 	assert(LIBRARY.read()["My Design"][0].paint == "dd8866")
 	assert(LIBRARY.read().has("Legacy preset"))
-	hull = builder.parts
+	hull = builder._packed_design()
 	builder._deploy()
 	assert(game.game_started and game.fleet.size() == 1 and game.custom_parts == hull)
 	var flight: Dictionary = game._ship_capabilities(0)

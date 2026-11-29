@@ -42,6 +42,8 @@ const PRESET_LENGTHS_METERS := {
 }
 const MIN_SHIP_LENGTH_METERS := 1.0
 const MAX_SHIP_LENGTH_METERS := 10000.0
+# The center bell on the Cargo Ship is the reference for standard Main Engine exhaust.
+const CARGO_MAIN_ENGINE := {"pixel": Vector2(288, 1121), "plume": Vector2(6.25, 2.6), "mouth_width": 123.0}
 const PRESET_ENGINE_LAYOUTS := {
 	LIGHT_GUNSHIP: [
 		{"pixel": Vector2(124, 1018), "plume": Vector2(2.25, 1.5)},
@@ -50,7 +52,7 @@ const PRESET_ENGINE_LAYOUTS := {
 	],
 	CARGO_SHIP: [
 		{"pixel": Vector2(166, 1101), "plume": Vector2(3.4, 1.7)},
-		{"pixel": Vector2(288, 1121), "plume": Vector2(6.25, 2.6)},
+		CARGO_MAIN_ENGINE,
 		{"pixel": Vector2(408, 1101), "plume": Vector2(3.4, 1.7)},
 	],
 	SMALL_FIGHTER: [
@@ -67,6 +69,8 @@ static func preset_design(kind: String) -> Array:
 
 const CARGO_TEXTURES := {
 	"retro_cargo": preload("res://component-art/retro-kit/retro_cargo.png"),
+	"cargo_interior": preload("res://component-art/cargo-interior.svg"),
+	"cargo_exterior": preload("res://component-art/cargo-exterior.svg"),
 
 }
 const HULL_TEXTURES := {
@@ -87,16 +91,25 @@ const SYSTEM_TEXTURES := {
 	"shield": preload("res://component-art/shield-generator.png"),
 	"command_deck": preload("res://component-art/command-deck.png"),
 	"command_station": preload("res://component-art/command-station.png"),
+	"crew_quarters": preload("res://component-art/crew-quarters.svg"),
 }
 const DECORATION_TEXTURES := {
 	"retro_bridge": preload("res://component-art/retro-kit/retro_bridge.png"),
 	"retro_antenna": preload("res://component-art/retro-kit/retro_antenna.png"),
 	"rivet": preload("res://component-art/rivet.svg"),
 	"vent": preload("res://component-art/vent.svg"),
+	"bow_fairing": preload("res://component-art/bow-fairing.svg"),
+	"comms_relay": preload("res://component-art/comms-relay.svg"),
+	"scaffold": preload("res://component-art/scaffold.svg"),
+	"lattice_strut": preload("res://component-art/lattice-strut.svg"),
 }
-const SURFACE_DECORATIONS := ["rivet", "vent"]
+const SURFACE_DECORATIONS := ["rivet", "vent", "bow_fairing", "comms_relay", "scaffold", "lattice_strut"]
 const RETRO_WEDGE_ICON := preload("res://component-art/retro-kit/retro_wedge_icon.png")
 const WINDOW_TYPES := ["window", "window_wedge"]
+const LIGHT_TYPES := ["light_block", "light_wedge"]
+const DEFAULT_LIGHT_COLOUR := "71dcff"
+static var light_halo: GradientTexture2D
+static var cargo_bay_texture: CanvasTexture
 const WINDOW_GLASS := preload("res://component-art/window-glass.png")
 const WINDOW_ICONS := {
 	"window": preload("res://component-art/window-square-icon.png"),
@@ -140,7 +153,7 @@ const FINE_OFFSET := (CELL - FINE_CELL) * 0.5
 const BASE_TURN_SPEED := 3.1
 const GRID_HALF_WIDTH := 21 # Legacy coarse-grid coordinate range.
 const GRID_HALF_HEIGHT := 22
-const BLUEPRINT_MAX_METERS := 500
+const BLUEPRINT_MAX_METERS := 1500
 const BLUEPRINT_CELLS := int(BLUEPRINT_MAX_METERS / FINE_CELL_METERS)
 const MAX_COMPONENTS := 400
 const COMMAND_DECK_WIDTH := 3
@@ -154,10 +167,11 @@ const LEGACY_CIRCLE_HULL := "hull_circle"
 # Parts offered by the builder. Retired parts remain in TYPES for existing ships.
 const ORDER := [
 	"retro_plain", "retro_wedge", "window", "window_wedge",
-	"rivet", "vent",
+	"light_block", "light_wedge",
+	"rivet", "vent", "bow_fairing", "comms_relay", "scaffold", "lattice_strut",
 	"engine",
 	"turret_base", "laser", "machine_gun", "retro_machine_gun", "long_machine_gun", "missile", "railgun", "miner",
-	"command_deck", "command_station", "reactor", "shield", "retro_cargo",
+	"command_deck", "command_station", "reactor", "shield", "crew_quarters", "cargo_interior", "cargo_exterior",
 ]
 const TYPES := {
 	"preset_scout": {"name":"Heritage Scout", "category":"PRESET SHIPS", "mass":90.0, "health":220.0, "power":20.0, "thrust":180.0},
@@ -176,6 +190,8 @@ const TYPES := {
 	"retro_wedge": {"name":"Right-angle hull", "category":"HULL & STRUCTURE", "mass":8.0, "health":28.0},
 	"window": {"name":"Window", "category":"HULL & STRUCTURE", "mass":6.0, "health":16.0},
 	"window_wedge": {"name":"Right-angle window", "category":"HULL & STRUCTURE", "mass":6.0, "health":16.0},
+	"light_block": {"name":"Square light", "category":"LIGHTS", "mass":6.0, "health":16.0},
+	"light_wedge": {"name":"Right-angle light", "category":"LIGHTS", "mass":6.0, "health":16.0},
 	"retro_spine": {"name":"Heritage central hull", "category":"HULL & STRUCTURE", "mass":8.0, "health":28.0},
 	"retro_stern": {"name":"Heritage stern", "category":"HULL & STRUCTURE", "mass":8.0, "health":28.0},
 	"retro_wing_left": {"name":"Heritage left wing", "category":"HULL & STRUCTURE", "mass":8.0, "health":28.0},
@@ -184,10 +200,17 @@ const TYPES := {
 	"retro_pod_right": {"name":"Heritage right pod", "category":"HULL & STRUCTURE", "mass":8.0, "health":28.0},
 	"retro_bridge": {"name":"Heritage bridge", "category":"DETAILS", "mass":10.0, "health":25.0},
 	"retro_cargo": {"name":"Heritage cargo module", "category":"SYSTEMS & CARGO", "mass":8.0, "health":16.0, "cargo":200.0},
+	"cargo_interior": {"name":"Interior cargo hold", "category":"SYSTEMS & CARGO", "mass":8.0, "health":16.0, "cargo":120.0},
+	"cargo_exterior": {"name":"Exterior cargo hold", "category":"SYSTEMS & CARGO", "mass":12.0, "health":22.0, "cargo":240.0},
+	"crew_quarters": {"name":"Crew quarters", "category":"SYSTEMS & CARGO", "mass":8.0, "health":16.0, "berths":4},
 	"retro_engine": {"name":"Heritage engine nozzle", "category":"PROPULSION", "mass":10.0, "health":18.0, "power":-12.0, "thrust":75.0},
 	"retro_antenna": {"name":"Heritage antenna", "category":"DETAILS"},
 	"rivet": {"name":"Rivet", "category":"DECORATIONS"},
-	"vent": {"name":"Vent", "category":"DECORATIONS"},
+	"vent": {"name":"Machined vent", "category":"DECORATIONS"},
+	"bow_fairing": {"name":"Bow fairing", "category":"DECORATIONS"},
+	"comms_relay": {"name":"Communications relay", "category":"DECORATIONS"},
+	"scaffold": {"name":"Scaffolding", "category":"DECORATIONS"},
+	"lattice_strut": {"name":"Lattice strut", "category":"DECORATIONS"},
 
 	"connector": {"name":"Connector", "category":"HULL & STRUCTURE", "mass":2.0, "health":8.0},
 	"turret_base": {"name":"Turret base", "category":"WEAPONS & MINING", "mass":4.0, "health":20.0},
@@ -210,8 +233,14 @@ static func default_design() -> Array:
 
 const TURRETS := ["laser", "machine_gun", "retro_machine_gun", "long_machine_gun", "missile", "railgun", "miner"]
 const COMMAND_TYPES := ["command_deck", "command_station", "retro_bridge"]
-const INTERIOR_ONLY_TYPES := ["reactor", "shield", "command_deck", "command_station"]
-const CARGO_HOLD_TYPES := ["retro_cargo"]
+const INTERIOR_ONLY_TYPES := ["reactor", "shield", "command_deck", "command_station", "crew_quarters", "cargo_interior"]
+const CARGO_HOLD_TYPES := ["retro_cargo", "cargo_interior", "cargo_exterior"]
+const BASE_CARGO := 20.0
+const CABIN_CREW_CAPACITY := 3
+const CREW_SYSTEM_TYPES := ["reactor", "shield"]
+# Advisory first-pass balance, expressed in full-size hull cells and staffed systems.
+const HULL_UNITS_PER_CREW := 24.0
+const SYSTEMS_PER_CREW := 4.0
 const HULL_BASE_COLOR := Color("8b979c")
 const ARMOUR_FACE_COLOR := Color("9daab4")
 
@@ -258,7 +287,7 @@ static func decoration_mount_error(part: Dictionary, support: Dictionary, slot_h
 
 static func can_place_on_layer(kind: String, interior: bool) -> bool:
 	if interior:
-		return kind in INTERIOR_ONLY_TYPES or kind in CARGO_HOLD_TYPES
+		return kind in INTERIOR_ONLY_TYPES or kind == "retro_cargo"
 	return kind not in INTERIOR_ONLY_TYPES
 
 static func is_circle_hull(kind: String) -> bool:
@@ -268,7 +297,7 @@ static func is_square_hull(kind: String) -> bool:
 	return not is_full_wedge(kind) and HULL_TEXTURES.has(kind)
 
 static func supports_interior(kind: String) -> bool:
-	return kind in ["armor", "window"] or is_circle_hull(kind) or is_square_hull(kind)
+	return kind in ["armor", "window", "light_block"] or is_circle_hull(kind) or is_square_hull(kind)
 
 static func has_interior_floor(part: Dictionary, cell: Vector2i) -> bool:
 	var kind: String = part.get("type", "")
@@ -276,24 +305,56 @@ static func has_interior_floor(part: Dictionary, cell: Vector2i) -> bool:
 		return false
 	if kind == LEGACY_CIRCLE_HULL:
 		return _circle_covers_cell(footprint(part), cell)
-	if kind != "window_wedge":
+	if kind not in ["window_wedge", "light_wedge"]:
 		return supports_interior(kind)
 	var area := footprint(part)
 	var distance := _wedge_cell_distance(_wedge_corner(part), area, cell)
-	# A module can sit below the broad end of a window, but not across its diagonal.
+	# A module can sit below the broad end of a triangular window or light, but not across its diagonal.
 	return (distance.x + 1) * area.size.y + (distance.y + 1) * area.size.x <= area.get_area()
 
 static func is_armour(kind: String) -> bool:
 	return kind in ["armor", "armor_wedge"]
 
 static func is_full_wedge(kind: String) -> bool:
-	return kind in ["wedge", "armor_wedge", "retro_wedge", "window_wedge"]
+	return kind in ["wedge", "armor_wedge", "retro_wedge", "window_wedge", "light_wedge"]
 
 static func can_paint(kind: String) -> bool:
-	return HULL_TEXTURES.has(kind) or is_armour(kind) or kind in ["wedge_half", "triangle", "wing", CIRCLE_HULL, LEGACY_CIRCLE_HULL]
+	return DECORATION_TEXTURES.has(kind) or HULL_TEXTURES.has(kind) or is_armour(kind) or kind in ["wedge_half", "triangle", "wing", CIRCLE_HULL, LEGACY_CIRCLE_HULL]
+
+const DECAL_PIXELS := preload("res://scripts/ship_decal_pixels.gd")
+
+static func can_decal(part: Dictionary) -> bool:
+	# Heritage textured parts and presets have baked silhouettes, not paintable modular faces.
+	return part.get("fine_grid", false) and (part.type in TILED_HULL_TYPES or is_armour(part.type) or part.type == "wedge_half") and (is_exterior_structure(part) or is_armour_overlay(part))
+
+static func decal_tile_key(offset: Vector2i) -> String:
+	return _block_key(offset)
+
+static func decal_outline(part: Dictionary, center: Vector2, cell_size: float) -> PackedVector2Array:
+	if is_full_wedge(part.type) or part.type in ["wedge_half", LEGACY_CIRCLE_HULL]:
+		return hull_polygon(part, center, cell_size)
+	return PackedVector2Array()
+
+static func draw_decals(canvas: CanvasItem, part: Dictionary, center: Vector2, scale_factor: float, alpha := 1.0, tint := Color.WHITE) -> void:
+	var tiles: Dictionary = part.get(DECAL_PIXELS.FIELD, {})
+	if tiles.is_empty():
+		return
+	var cell_size := cell_size_for(part) * scale_factor
+	var pixel_size := cell_size / DECAL_PIXELS.SIDE
+	var top_left := center - Vector2.ONE * cell_size * 0.5
+	var clip: Array[PackedVector2Array] = []
+	var outline := decal_outline(part, center, cell_size)
+	if part.has("cutouts") or part.type == CIRCLE_HULL:
+		clip = material_polygons(part, center, cell_size)
+	elif not outline.is_empty():
+		clip.append(outline)
+	tint.a *= alpha
+	for region in DECAL_PIXELS.render_regions(tiles, footprint(part).size):
+		var rect := Rect2(top_left + Vector2(region.rect.position) * pixel_size, Vector2(region.rect.size) * pixel_size)
+		DECAL_PIXELS.draw_region(canvas, rect, region, tint, clip)
 
 static func can_stretch(kind: String) -> bool:
-	return kind in ["engine", CIRCLE_HULL, LEGACY_CIRCLE_HULL] or kind in WINDOW_TYPES or HULL_TEXTURES.has(kind) or is_armour(kind) or CARGO_TEXTURES.has(kind) or (DECORATION_TEXTURES.has(kind) and kind not in ["armour_panel", "retro_bridge", "retro_antenna"])
+	return kind in ["engine", CIRCLE_HULL, LEGACY_CIRCLE_HULL] or kind in WINDOW_TYPES or kind in LIGHT_TYPES or HULL_TEXTURES.has(kind) or is_armour(kind) or CARGO_TEXTURES.has(kind) or (DECORATION_TEXTURES.has(kind) and kind not in ["armour_panel", "retro_bridge", "retro_antenna"])
 
 static func cell_size_for(part: Dictionary) -> float:
 	return FINE_CELL if part.get("fine_grid", false) else CELL
@@ -308,7 +369,7 @@ static func mount_position(part: Dictionary) -> Vector2:
 
 # Equipment spans whole original cells; structural tools and surface details size to fine cells.
 static func size_step(kind: String) -> int:
-	return 1 if kind in ["retro_plain", "retro_wedge"] or is_circle_hull(kind) or kind in WINDOW_TYPES or kind in SURFACE_DECORATIONS else HULL_SUBDIVISIONS
+	return 1 if kind in ["retro_plain", "retro_wedge"] or is_circle_hull(kind) or kind in WINDOW_TYPES or kind in LIGHT_TYPES or kind in SURFACE_DECORATIONS else HULL_SUBDIVISIONS
 
 static func _default_size(part: Dictionary) -> Vector2i:
 	var span := _coarse_default_size(part)
@@ -379,7 +440,7 @@ static func _wedge_has_material(part: Dictionary, area: Rect2i, cell: Vector2i) 
 	return near.x * area.size.y + near.y * area.size.x < area.get_area()
 
 static func can_fill_wedge_slot(kind: String) -> bool:
-	return kind in ["retro_wedge", "window_wedge"]
+	return kind in ["retro_wedge", "window_wedge", "light_wedge"]
 
 static func _wedge_slot_boundary(part: Dictionary, cell: Vector2i) -> Vector3i:
 	# In slot-local coordinates (0–1), solid material satisfies ax + by < c.
@@ -439,9 +500,94 @@ static func occupied_cells(part: Dictionary) -> Array[Vector2i]:
 				cells.append(cell)
 	return cells
 
+## Occupied half-open x intervals, indexed by absolute row. Blueprint geometry
+## needs one run per solid row, not a dictionary entry per half-metre cell.
+static func occupied_rows(part: Dictionary, respect_outline := true, exclude_painted := false) -> Dictionary:
+	var area := footprint(part)
+	var holes := {}
+	var exclusions: Array = [part.get("cutouts", {})]
+	if exclude_painted:
+		exclusions.append(part.get("cell_paints", {}))
+		exclusions.append(part.get(TRIANGLE_PAINTS, {}))
+	for keys in exclusions:
+		for key: String in keys:
+			var axes := key.split(",")
+			var y := area.position.y + int(axes[1])
+			if not holes.has(y):
+				holes[y] = []
+			holes[y].append(area.position.x + int(axes[0]))
+	var rows := {}
+	var kind: String = part.type if respect_outline or part.type == CIRCLE_HULL else "retro_plain"
+	var wedge := is_full_wedge(kind)
+	var corner := _wedge_corner(part) if wedge else Vector2i.ZERO
+	for y in range(area.position.y, area.end.y):
+		var left := area.position.x
+		var right := area.end.x
+		if wedge:
+			var depth := area.end.y - 1 - y if corner.y > 0 else y - area.position.y
+			var count := (area.get_area() - depth * area.size.x - 1) / area.size.y + 1
+			if corner.x > 0:
+				left = right - count
+			else:
+				right = left + count
+		elif kind == CIRCLE_HULL:
+			# Solve dx² + dy² <= diameter² for the doubled, integer cell-centre offsets.
+			var dy := 2 * (y - area.position.y) + 1 - area.size.y
+			var dx_squared := area.size.x * area.size.x - dy * dy
+			if dx_squared < 0:
+				continue
+			var inset := (area.size.x - floori(sqrt(dx_squared))) / 2
+			left += inset
+			right -= inset
+		elif kind == LEGACY_CIRCLE_HULL:
+			# Rows are symmetrical and monotone from the outside to the centre.
+			var low := left
+			var high := left + (area.size.x + 1) / 2
+			while low < high:
+				# Integer division rounds toward zero. Halve the nonnegative distance
+				# so mid is strictly below high even left of the grid origin.
+				var mid := low + (high - low) / 2
+				if _shape_has_block(part, area, Vector2i(mid, y)):
+					high = mid
+				else:
+					low = mid + 1
+			left = low
+			right -= left - area.position.x
+		var runs: Array[Vector2i] = []
+		if holes.has(y):
+			holes[y].sort()
+			for x: int in holes[y]:
+				if x >= left and x < right:
+					if x > left:
+						runs.append(Vector2i(left, x))
+					left = x + 1
+		if left < right:
+			runs.append(Vector2i(left, right))
+		if not runs.is_empty():
+			rows[y] = runs
+	return rows
+
+static func occupies_rect(part: Dictionary, rect: Rect2i) -> bool:
+	var overlap := footprint(part).intersection(rect)
+	if not overlap.has_area():
+		return false
+	if part.get("cutouts", {}).is_empty() and not is_full_wedge(part.type) and not is_circle_hull(part.type):
+		return true
+	var rows := occupied_rows(part)
+	for y in range(overlap.position.y, overlap.end.y):
+		for span: Vector2i in rows.get(y, []):
+			if span.x < overlap.end.x and span.y > overlap.position.x:
+				return true
+	return false
+
 static func remove_block(part: Dictionary, cell: Vector2i) -> void:
 	if part.has("cell_paints"):
 		part.cell_paints.erase(_block_key(cell - footprint(part).position))
+	_clear_triangle_paint(part, _block_key(cell - footprint(part).position))
+	if part.has(DECAL_PIXELS.FIELD):
+		part[DECAL_PIXELS.FIELD].erase(_block_key(cell - footprint(part).position))
+		if part[DECAL_PIXELS.FIELD].is_empty():
+			part.erase(DECAL_PIXELS.FIELD)
 	if not part.has("cutouts"):
 		part.cutouts = {}
 	part.cutouts[_block_key(cell - footprint(part).position)] = true
@@ -459,6 +605,28 @@ static func copy_cutouts(source: Dictionary, target: Dictionary, mirror: bool = 
 			if not target.has("cell_paints"):
 				target.cell_paints = {}
 			target.cell_paints[_block_key(cell - footprint(target).position)] = source.cell_paints[key]
+	target.erase(TRIANGLE_PAINTS)
+	for key: String in source.get(TRIANGLE_PAINTS, {}):
+		var axes := key.split(",")
+		var cell := origin + Vector2i(int(axes[0]), int(axes[1]))
+		if mirror:
+			cell.x = HULL_SUBDIVISIONS - 1 - cell.x
+		if occupies(target, cell):
+			var tile: Variant = source[TRIANGLE_PAINTS][key]
+			if not target.has(TRIANGLE_PAINTS):
+				target[TRIANGLE_PAINTS] = {}
+			target[TRIANGLE_PAINTS][_block_key(cell - footprint(target).position)] = PAINT_REGIONS.mirror(tile) if mirror else tile.duplicate(true)
+	target.erase(DECAL_PIXELS.FIELD)
+	for key: String in source.get(DECAL_PIXELS.FIELD, {}):
+		var axes := key.split(",")
+		var cell := origin + Vector2i(int(axes[0]), int(axes[1]))
+		if mirror:
+			cell.x = HULL_SUBDIVISIONS - 1 - cell.x
+		if occupies(target, cell):
+			if not target.has(DECAL_PIXELS.FIELD):
+				target[DECAL_PIXELS.FIELD] = {}
+			var value: String = source[DECAL_PIXELS.FIELD][key]
+			target[DECAL_PIXELS.FIELD][_block_key(cell - footprint(target).position)] = DECAL_PIXELS.mirror(value) if mirror else value
 	if not source.has("cutouts"):
 		return
 	for key in source.cutouts:
@@ -468,7 +636,6 @@ static func copy_cutouts(source: Dictionary, target: Dictionary, mirror: bool = 
 			cell.x = (HULL_SUBDIVISIONS - 1 if source.get("fine_grid", false) else 0) - cell.x
 		if occupies(target, cell):
 			remove_block(target, cell)
-
 static func _valid_cutouts(part: Dictionary) -> bool:
 	if not part.has("cutouts"):
 		return true
@@ -527,7 +694,7 @@ static func touches_edge(part: Dictionary, cell: Vector2i, direction: Vector2i) 
 	var interval := _edge_interval(part, cell, direction)
 	return interval.y > interval.x
 
-const EXACT_EDGE_TYPES := ["wedge_half", "armor_wedge", "retro_wedge", "window_wedge", LEGACY_CIRCLE_HULL]
+const EXACT_EDGE_TYPES := ["wedge_half", "armor_wedge", "retro_wedge", "window_wedge", "light_wedge", LEGACY_CIRCLE_HULL]
 
 static func shares_edge(part: Dictionary, neighbor: Dictionary, cell: Vector2i, direction: Vector2i) -> bool:
 	var a: String = part.type
@@ -578,6 +745,11 @@ static func to_fine_grid(parts: Array) -> Array:
 
 static func migrate_legacy(parts: Array) -> Array:
 	var result := parts.duplicate(true)
+	# Retired height data is cosmetic; keep only the original ship layout.
+	for part in result:
+		if part is Dictionary:
+			part.erase("visual_decks")
+			part.erase("deck_cells")
 	if not result.is_empty() and result[0] is Dictionary and result[0].get("fine_grid", false) == true:
 		return result
 	var exterior := {}
@@ -685,7 +857,9 @@ static func block_stat(kind: String, key: String, factors: Dictionary) -> float:
 	return value * float(factors[kind].get(key, 1.0)) if factors.has(kind) else value
 
 static func stats(parts: Array, block_factors: Dictionary = {}) -> Dictionary:
-	var result := {"mass":0.0, "health":0.0, "power":0.0, "thrust":0.0, "turn":0.0, "weapon":0.0, "cargo":0.0, "mining":0.0}
+	var result := {"mass":0.0, "health":0.0, "power":0.0, "thrust":0.0, "turn":0.0, "weapon":0.0, "cargo":BASE_CARGO if not parts.is_empty() else 0.0, "mining":0.0}
+	var crew_workload := 0.0
+	var crew_berths := 0
 	var power_modules := {}
 	var shield_count := 0
 	var untuned := {}
@@ -696,6 +870,13 @@ static func stats(parts: Array, block_factors: Dictionary = {}) -> Dictionary:
 		var info: Dictionary = TYPES[kind]
 		var tuning: Dictionary = block_factors.get(kind, untuned)
 		var units := _material_units(part)
+		if is_exterior_structure(part):
+			# Legacy sprite footprints include empty space around the silhouette.
+			var hull_units := footprint(part).get_area() * 0.5 if PRESET_TEXTURES.has(kind) else units
+			crew_workload += hull_units / HULL_UNITS_PER_CREW
+		if kind in CREW_SYSTEM_TYPES or (kind in TURRET_BASE_TYPES and part.get("turret", "") in TURRETS):
+			crew_workload += 1.0 / SYSTEMS_PER_CREW
+		crew_berths += int(info.get("berths", 0))
 		for key in result:
 			result[key] += float(info.get(key, 0.0)) * float(tuning.get(key, 1.0)) * units
 			if kind in TURRET_BASE_TYPES and part.get("turret", "") in TURRETS:
@@ -715,6 +896,9 @@ static func stats(parts: Array, block_factors: Dictionary = {}) -> Dictionary:
 				power_bonus_by_cell[cell] = bonus
 				result.power += bonus
 				break
+	result.crew_workload = crew_workload
+	result.crew_required = crew_required(crew_workload) if not parts.is_empty() else 0
+	result.crew_capacity = CABIN_CREW_CAPACITY + crew_berths if not parts.is_empty() else 0
 	result.power_bonus_by_cell = power_bonus_by_cell
 	var first_shield := block_stat("shield", "shield", block_factors)
 	result.shield = roundf(first_shield * (1.0 - pow(SHIELD_STACK_FACTOR, shield_count)) / (1.0 - SHIELD_STACK_FACTOR))
@@ -739,6 +923,9 @@ static func stats(parts: Array, block_factors: Dictionary = {}) -> Dictionary:
 	var engine_assist := 0.60 * (1.0 - exp(-0.65 * thrust_to_mass)) if has_main_engine else 0.0
 	result.maneuver = minf(0.12 + ((0.45 + steering_bonus) / sqrt(mass_factor) + engine_assist) / sqrt(length_factor), 1.1)
 	return result
+
+static func crew_required(workload: float) -> int:
+	return maxi(1, ceili(workload - 0.00001))
 
 static func bounds(parts: Array) -> Rect2:
 	var low := Vector2(INF, INF)
@@ -781,37 +968,55 @@ static func length_scale(base_length: float, admin: Dictionary) -> float:
 		return float(length) / base_length
 	return 1.0
 
-static func clearance_issues(parts: Array, exterior: Variant = null) -> Array[Dictionary]:
-	var engines := parts.filter(func(part: Dictionary) -> bool: return ENGINE_NOZZLE_OFFSETS.has(part.type))
+static func clearance_issues(parts: Array) -> Array[Dictionary]:
 	var issues: Array[Dictionary] = []
-	if engines.is_empty():
-		return issues
-	var cells: Dictionary = {} if exterior == null else exterior
-	if exterior == null:
-		for part in parts:
-			if is_exterior_structure(part):
-				for cell in occupied_cells(part):
-					cells[cell] = part
+	var structures: Array[Dictionary] = []
+	for part: Dictionary in parts:
+		if is_exterior_structure(part):
+			structures.append({"part": part, "area": footprint(part)})
 	var directions := [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]
-	for part: Dictionary in engines:
+	for part: Dictionary in parts:
+		if not ENGINE_NOZZLE_OFFSETS.has(part.type):
+			continue
 		var direction: Vector2i = -directions[int(part.rotation) % 4]
-		for cell in occupied_cells(part):
-			var cursor: Vector2i = cell + direction
-			if occupies(part, cursor):
+		var axis := 0 if direction.x != 0 else 1
+		var step := direction[axis]
+		var engine_area := footprint(part)
+		var rims: Array[Vector2i] = []
+		if part.get("cutouts", {}).is_empty():
+			var cell := engine_area.position
+			if step > 0:
+				cell[axis] = engine_area.end[axis] - 1
+			for index in range(engine_area.position[1 - axis], engine_area.end[1 - axis]):
+				cell[1 - axis] = index
+				rims.append(cell)
+		else:
+			rims = occupied_cells(part)
+		for cell in rims:
+			var start := cell + direction
+			if occupies(part, start):
 				continue
-			var grid := grid_bounds(part.get("fine_grid", false))
-			while grid.has_point(cursor):
-				if cells.has(cursor):
-					issues.append({"part": part, "blocked_at": cursor, "direction": direction, "side": "behind"})
-					break
-				cursor += direction
+			var nearest := BLUEPRINT_CELLS + 1
+			for structure in structures:
+				var area: Rect2i = structure.area
+				if start[1 - axis] < area.position[1 - axis] or start[1 - axis] >= area.end[1 - axis]:
+					continue
+				var cursor := start
+				cursor[axis] = maxi(start[axis], area.position[axis]) if step > 0 else mini(start[axis], area.end[axis] - 1)
+				while area.has_point(cursor) and (cursor[axis] - start[axis]) * step < nearest:
+					if occupies(structure.part, cursor):
+						nearest = (cursor[axis] - start[axis]) * step
+						break
+					cursor += direction
+			if nearest <= BLUEPRINT_CELLS:
+				issues.append({"part": part, "blocked_at": start + direction * nearest, "direction": direction, "side": "behind"})
 	return issues
 
 static func validate(parts: Array, require_flight: bool = true, check_clearance: bool = true, require_connected: bool = true) -> String:
 	if parts.size() == 0 or parts.size() > MAX_COMPONENTS:
 		return "A ship needs 1–%d connected components." % MAX_COMPONENTS
 	var exterior := {}
-	var shared_exterior := {}
+	var run_count := 0
 	var interior := {}
 	var decorations := {}
 	var armour := {}
@@ -859,6 +1064,27 @@ static func validate(parts: Array, require_flight: bool = true, check_clearance:
 			return "A component is outside the build area."
 		if not _valid_cutouts(part):
 			return "A component has invalid removed blocks."
+		if part.type in LIGHT_TYPES:
+			var light_colour: Variant = part.get("light_colour", DEFAULT_LIGHT_COLOUR)
+			if not light_colour is String or light_colour.length() != 6 or not Color.html_is_valid(light_colour):
+				return "A light block has an invalid colour."
+			if not part.get("light_blinks", false) is bool:
+				return "A light block has an invalid blink setting."
+		if part.has(TRIANGLE_PAINTS) and not _valid_triangle_paint(part):
+			return "A hull block has invalid triangle paint."
+		if part.has(DECAL_PIXELS.FIELD):
+			var tiles: Variant = part[DECAL_PIXELS.FIELD]
+			if not can_decal(part) or not tiles is Dictionary or tiles.size() > footprint(part).get_area():
+				return "A component has invalid decal data."
+			for key in tiles:
+				if not key is String or key.length() > 9 or not DECAL_PIXELS.valid_data(tiles[key]):
+					return "A component has invalid decal data."
+				var axes: PackedStringArray = key.split(",")
+				if axes.size() != 2 or not axes[0].is_valid_int() or not axes[1].is_valid_int():
+					return "A component has an invalid decal location."
+				var offset := Vector2i(int(axes[0]), int(axes[1]))
+				if key != _block_key(offset) or not occupies(part, footprint(part).position + offset):
+					return "A component has an invalid decal location."
 		if PRESET_TEXTURES.has(part.type):
 			if part.type == "pixel_custom":
 				if not part.get("pixels", null) is String or str(part.pixels).length() > 600000:
@@ -877,18 +1103,29 @@ static func validate(parts: Array, require_flight: bool = true, check_clearance:
 		if is_armour_overlay(part):
 			cells = armour
 			armour_panels.append(part)
-		var blocks := occupied_cells(part)
-		if blocks.is_empty():
-			return "A component needs at least one block."
-		for cell in blocks:
-			if cells.has(cell):
-				if is_exterior_structure(part) and not shared_exterior.has(cell) and wedges_share_slot(cells[cell], part, cell):
-					shared_exterior[cell] = part
-					continue
-				return "Armour panels cannot overlap." if is_armour_overlay(part) else "Components cannot overlap."
-			cells[cell] = part
+		if is_exterior_structure(part):
+			var rows := occupied_rows(part)
+			if rows.is_empty():
+				return "A component needs at least one block."
+			for y: int in rows:
+				if not exterior.has(y):
+					exterior[y] = []
+				for span: Vector2i in rows[y]:
+					exterior[y].append({"span": span, "part": part, "id": run_count})
+					run_count += 1
+		else:
+			var blocks := occupied_cells(part)
+			if blocks.is_empty():
+				return "A component needs at least one block."
+			for cell in blocks:
+				if cells.has(cell):
+					return "Armour panels cannot overlap." if is_armour_overlay(part) else "Components cannot overlap."
+				cells[cell] = part
 		if part.type == "cockpit":
 			cockpit_count += 1
+	var topology := _exterior_topology(exterior, run_count, require_flight or require_connected)
+	if topology == "Components cannot overlap.":
+		return topology
 	if cockpit_count > 1:
 		return "A ship can have only one exterior cockpit."
 	if command_deck_count > 1:
@@ -897,23 +1134,23 @@ static func validate(parts: Array, require_flight: bool = true, check_clearance:
 		if not _armour_has_support(panel, exterior):
 			return "Armour needs hull underneath its entire shape."
 	for cell in interior:
-		if not has_interior_floor(exterior.get(cell, {}), cell):
+		if not has_interior_floor(_exterior_part_at(exterior, cell), cell):
 			return "The command deck needs three adjacent hull cells." if interior[cell].type in ["command_deck", "retro_bridge"] else "Interior equipment needs a hull cell beneath every slot."
 	for cell in decorations:
 		var detail: Dictionary = decorations[cell].duplicate()
 		detail.x = cell.x
 		detail.y = cell.y
-		var error := decoration_mount_error(detail, exterior.get(decoration_mount(detail), {}), exterior.has(cell))
+		var error := decoration_mount_error(detail, _exterior_part_at(exterior, decoration_mount(detail)), not _exterior_part_at(exterior, cell).is_empty())
 		if error != "":
 			return error
 	if exterior.is_empty():
 		return "Place a hull block first."
-	if (require_flight or require_connected) and not _exterior_is_connected(exterior, shared_exterior):
-		return "Every component must connect to the ship."
+	if topology != "":
+		return topology
 	if require_flight and command_deck_count == 0:
 		return "Install a command station or command deck in the Interior view to fly."
 	if check_clearance:
-		var issues := clearance_issues(parts, exterior)
+		var issues := clearance_issues(parts)
 		if not issues.is_empty():
 			var issue: Dictionary = issues[0]
 			return "%s needs a clear path %s it." % [TYPES[issue.part.type].name, issue.side]
@@ -926,29 +1163,79 @@ static func validate(parts: Array, require_flight: bool = true, check_clearance:
 		return "Add an engine to fly."
 	return ""
 
-static func _exterior_is_connected(exterior: Dictionary, shared_exterior: Dictionary) -> bool:
-	var visited := {}
-	var todo: Array[Vector2i] = [exterior.keys()[0]]
-	visited[todo[0]] = true
-	while not todo.is_empty():
-		var cell: Vector2i = todo.pop_back()
-		for direction in [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]:
-			var neighbor: Vector2i = cell + direction
-			if not exterior.has(neighbor) or visited.has(neighbor):
+static func _exterior_part_at(rows: Dictionary, cell: Vector2i) -> Dictionary:
+	var first := 2147483647
+	var result := {}
+	for run in rows.get(cell.y, []):
+		if run.id < first and cell.x >= run.span.x and cell.x < run.span.y:
+			first = run.id
+			result = run.part
+	return result
+
+static func _run_root(parents: PackedInt32Array, index: int) -> int:
+	while parents[index] >= 0:
+		index = parents[index]
+	return index
+
+static func _join_roots(parents: PackedInt32Array, first: int, second: int) -> int:
+	# Roots store a negative size; attach the smaller tree to the larger one.
+	if parents[first] > parents[second]:
+		var swap := first
+		first = second
+		second = swap
+	parents[first] += parents[second]
+	parents[second] = first
+	return first
+
+static func _exterior_topology(rows: Dictionary, run_count: int, connected: bool) -> String:
+	var parents := PackedInt32Array()
+	if connected:
+		parents.resize(run_count)
+		parents.fill(-1)
+	var remaining := run_count
+	for row: Array in rows.values():
+		# Use part order as a stable tiebreaker (the first part owns shared slots).
+		row.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.span.x < b.span.x or (a.span.x == b.span.x and a.id < b.id))
+	for y: int in rows:
+		var row: Array = rows[y]
+		var above: Array = rows.get(y - 1, [])
+		var above_start := 0
+		for i in row.size():
+			var run: Dictionary = row[i]
+			var span: Vector2i = run.span
+			var root := _run_root(parents, run.id) if connected else 0
+			for j in range(i + 1, row.size()):
+				var next: Dictionary = row[j]
+				if next.span.x > span.y:
+					break
+				if next.span.x < span.y:
+					# Complementary wedges have the same diagonal everywhere.
+					if not wedges_share_slot(run.part, next.part, Vector2i(next.span.x, y)):
+						return "Components cannot overlap."
+				elif not connected or not shares_edge(run.part, next.part, Vector2i(span.y - 1, y), Vector2i.RIGHT):
+					continue
+				if connected:
+					var other := _run_root(parents, next.id)
+					if root != other:
+						root = _join_roots(parents, root, other)
+						remaining -= 1
+			if not connected:
 				continue
-			# Two wedges sharing a slot meet along its diagonal and are connected.
-			# Treat that slot as a unit, using either wedge when checking its edges.
-			var connected: bool
-			if shared_exterior.has(cell):
-				connected = shared_exterior.has(neighbor) or touches_edge(exterior[neighbor], neighbor, -direction)
-			elif shared_exterior.has(neighbor):
-				connected = touches_edge(exterior[cell], cell, direction)
-			else:
-				connected = shares_edge(exterior[cell], exterior[neighbor], cell, direction)
-			if connected:
-				visited[neighbor] = true
-				todo.append(neighbor)
-	return visited.size() == exterior.size()
+			while above_start < above.size() and above[above_start].span.y <= span.x:
+				above_start += 1
+			for j in range(above_start, above.size()):
+				var previous: Dictionary = above[j]
+				if previous.span.x >= span.y:
+					break
+				var other := _run_root(parents, previous.id)
+				if other == root:
+					continue
+				for x in range(maxi(span.x, previous.span.x), mini(span.y, previous.span.y)):
+					if shares_edge(run.part, previous.part, Vector2i(x, y), Vector2i.UP):
+						root = _join_roots(parents, root, other)
+						remaining -= 1
+						break
+	return "Every component must connect to the ship." if connected and remaining > 1 else ""
 
 static func get_engine_texture() -> Texture2D:
 	if engine_texture == null:
@@ -999,8 +1286,10 @@ static func engine_nozzles(part: Dictionary, center: Vector2, scale_factor: floa
 			minimum = maxf(minimum, minf(a, b))
 			maximum = minf(maximum, maxf(a, b))
 		if maximum - minimum > 0.0001:
+			var mouth_width := edge_start.distance_to(edge_end) * (maximum - minimum)
 			result.append({"position": edge_start.lerp(edge_end, (minimum + maximum) * 0.5),
-				"width": edge_start.distance_to(edge_end) * (maximum - minimum) / (CELL * (1.0 if part.type == "main_booster" else 0.94) * scale_factor)})
+				"mouth_width": mouth_width,
+				"width": mouth_width / (CELL * (1.0 if part.type == "main_booster" else 0.94) * scale_factor)})
 	return result
 
 static func hull_polygon(part: Dictionary, center: Vector2, cell_size: float = 0.0) -> PackedVector2Array:
@@ -1039,29 +1328,22 @@ static func _solid_rects(part: Dictionary, exclude_painted := false) -> Array[Re
 	var cutouts: Dictionary = part.get("cutouts", {})
 	var paints: Dictionary = part.get("cell_paints", {}) if exclude_painted else {}
 	var block_circle: bool = part.type == CIRCLE_HULL
-	if cutouts.is_empty() and paints.is_empty() and not block_circle:
+	var has_triangles: bool = exclude_painted and not part.get(TRIANGLE_PAINTS, {}).is_empty()
+	if cutouts.is_empty() and paints.is_empty() and not block_circle and not has_triangles:
 		return [area]
 	var rects: Array[Rect2i] = []
 	var previous := {}
 	# Merge equal runs in consecutive rows so a single hole does not create a shape for every block.
-	for y in range(area.size.y):
+	var rows := occupied_rows(part, false, exclude_painted)
+	for y in range(area.position.y, area.end.y):
 		var current := {}
-		var start := 0
-		for x in range(area.size.x + 1):
-			if x < area.size.x:
-				var offset := Vector2i(x, y)
-				var key := _block_key(offset) if not cutouts.is_empty() or not paints.is_empty() else ""
-				if not cutouts.has(key) and not paints.has(key) and (not block_circle or _shape_has_block(part, area, area.position + offset)):
-					continue
-			if x > start:
-				var run := Vector2i(start, x - start)
-				var index: int = previous.get(run, rects.size())
-				if index == rects.size():
-					rects.append(Rect2i(area.position + Vector2i(start, y), Vector2i(run.y, 1)))
-				else:
-					rects[index].size.y += 1
-				current[run] = index
-			start = x + 1
+		for run: Vector2i in rows.get(y, []):
+			var index: int = previous.get(run, rects.size())
+			if index == rects.size():
+				rects.append(Rect2i(run.x, y, run.y - run.x, 1))
+			else:
+				rects[index].size.y += 1
+			current[run] = index
 		previous = current
 	return rects
 
@@ -1177,7 +1459,7 @@ static func structural_polygons(part: Dictionary, center: Vector2) -> Array[Pack
 static func _armour_has_support(panel: Dictionary, exterior: Dictionary) -> bool:
 	var panel_shape := hull_polygon(panel, Vector2(footprint(panel).position), 1.0)
 	for cell in occupied_cells(panel):
-		var support: Dictionary = exterior.get(cell, {})
+		var support := _exterior_part_at(exterior, cell)
 		var kind: String = support.get("type", "")
 		if supports_interior(kind) and (kind != LEGACY_CIRCLE_HULL or has_interior_floor(support, cell)):
 			continue
@@ -1201,15 +1483,9 @@ static func armour_borders(parts: Array) -> Dictionary:
 			armour_indices.append(index)
 	if armour_indices.is_empty():
 		return {}
-	var occupied := {}
-	var plating := {}
-	for part in parts:
-		if is_armour_overlay(part):
-			for cell in occupied_cells(part):
-				plating[cell] = part
-		elif is_exterior_structure(part):
-			for cell in occupied_cells(part):
-				occupied[cell] = part
+	# Bevels only sample neighbours at the panel rim; do not expand the entire hull.
+	var occupied := parts.filter(is_exterior_structure)
+	var plating := parts.filter(is_armour_overlay)
 	var borders := {}
 	for index in armour_indices:
 		var part: Dictionary = parts[index]
@@ -1242,9 +1518,11 @@ static func armour_borders(parts: Array) -> Dictionary:
 				var neighbour := Vector2i((start + outward * 0.01 + Vector2.ONE * 0.5).floor())
 				for slot in range(floori(start[axis] + 0.50001), ceili(end[axis] + 0.49999)):
 					neighbour[axis] = slot
-					if not neighbours.has(neighbour):
-						continue
-					var cover := _edge_interval(neighbours[neighbour], neighbour, -direction, true)
+					var cover := Vector2.ZERO
+					for other in range(neighbours.size() - 1, -1, -1):
+						if occupies(neighbours[other], neighbour):
+							cover = _edge_interval(neighbours[other], neighbour, -direction, true)
+							break
 					var covered_from := maxf(start[axis], slot - 0.5 + cover.x)
 					var covered_to := minf(end[axis], slot - 0.5 + cover.y)
 					if covered_to - covered_from < 0.00001:
@@ -1295,8 +1573,12 @@ static func _material_units(part: Dictionary) -> float:
 	var factor := pow(cell_size_for(part) / CELL, 2.0)
 	var cutouts: Dictionary = part.get("cutouts", {})
 	if part.type == CIRCLE_HULL:
-		return occupied_cells(part).size() * factor
-	if cutouts.is_empty() and part.type not in ["retro_wedge", "window_wedge", LEGACY_CIRCLE_HULL]:
+		var cells := 0
+		for runs in occupied_rows(part).values():
+			for span: Vector2i in runs:
+				cells += span.y - span.x
+		return cells * factor
+	if cutouts.is_empty() and part.type not in ["retro_wedge", "window_wedge", "light_wedge", LEGACY_CIRCLE_HULL]:
 		return float(area) * factor
 	if not is_full_wedge(part.type) and part.type != LEGACY_CIRCLE_HULL:
 		return float(area - cutouts.size()) * factor
@@ -1307,7 +1589,7 @@ static func _material_units(part: Dictionary) -> float:
 		for i in range(polygon.size()):
 			cross_sum += polygon[i].cross(polygon[(i + 1) % polygon.size()])
 		twice_area += absf(cross_sum)
-	return twice_area * factor * (0.5 if part.type in ["window_wedge", LEGACY_CIRCLE_HULL] else 1.0)
+	return twice_area * factor * (0.5 if part.type in ["window_wedge", "light_wedge", LEGACY_CIRCLE_HULL] else 1.0)
 
 static func _texture_clips(part: Dictionary, pose: Transform2D) -> Array[Rect2]:
 	if not part.has("cutouts"):
@@ -1479,6 +1761,120 @@ static func _structural_outline(part: Dictionary, center: Vector2, half: float) 
 	return points
 
 const TILED_HULL_TYPES := ["retro_plain", "retro_wedge", CIRCLE_HULL, LEGACY_CIRCLE_HULL]
+const HULL_PANELS := preload("res://scripts/hull_panels.gd")
+const TRIANGLE_PAINTS := "triangle_paints"
+const PAINT_REGIONS := preload("res://scripts/hull_paint_regions.gd")
+
+static func can_triangle_paint(part: Dictionary) -> bool:
+	return part.get("fine_grid", false) and part.type in TILED_HULL_TYPES and is_exterior_structure(part)
+
+static func _valid_triangle_paint(part: Dictionary) -> bool:
+	var tiles: Variant = part[TRIANGLE_PAINTS]
+	if not can_triangle_paint(part) or not tiles is Dictionary or tiles.size() > footprint(part).get_area():
+		return false
+	var origin := footprint(part).position
+	for key in tiles:
+		if not key is String:
+			return false
+		var axes: PackedStringArray = key.split(",")
+		if axes.size() != 2 or not axes[0].is_valid_int() or not axes[1].is_valid_int():
+			return false
+		var offset := Vector2i(int(axes[0]), int(axes[1]))
+		if key != _block_key(offset) or not occupies(part, origin + offset):
+			return false
+		if not PAINT_REGIONS.valid(tiles[key]):
+			return false
+	return true
+
+static func _clear_triangle_paint(part: Dictionary, key: String) -> void:
+	if part.has(TRIANGLE_PAINTS):
+		part[TRIANGLE_PAINTS].erase(key)
+		if part[TRIANGLE_PAINTS].is_empty():
+			part.erase(TRIANGLE_PAINTS)
+
+## Each side of a cell owns the quarter touching that side (top/right/bottom/left).
+## A right-angle corner covers two quarters, so different diagonals can overlap cleanly.
+static func paint_triangle(part: Dictionary, cell: Vector2i, corner: int, colour: String) -> void:
+	var key := _block_key(cell - footprint(part).position)
+	var tile: Variant = part.get(TRIANGLE_PAINTS, {}).get(key, ["", "", "", ""])
+	if tile is Dictionary:
+		var shape := triangle_brush_polygon(Rect2(0, 0, 1, 1), corner)
+		var direction := (shape[2] - shape[1]).normalized()
+		part[TRIANGLE_PAINTS][key] = PAINT_REGIONS.stamp(tile, direction, direction.cross(-shape[1]), colour)
+		return
+	var quarters: Array = tile
+	quarters[posmod(corner - 1, 4)] = colour
+	quarters[corner] = colour
+	if quarters == ["", "", "", ""]:
+		_clear_triangle_paint(part, key)
+	else:
+		if not part.has(TRIANGLE_PAINTS):
+			part[TRIANGLE_PAINTS] = {}
+		part[TRIANGLE_PAINTS][key] = quarters
+
+static func paint_square(part: Dictionary, area: Rect2i, cell: Vector2i, colour: String) -> void:
+	var key := _block_key(cell - area.position)
+	_clear_triangle_paint(part, key)
+	if area.get_area() == 1:
+		part.erase("cell_paints")
+		if colour.is_empty():
+			part.erase("paint")
+		else:
+			part.paint = colour
+	elif colour.is_empty():
+		part.get("cell_paints", {}).erase(key)
+	else:
+		if not part.has("cell_paints"):
+			part.cell_paints = {}
+		part.cell_paints[key] = colour
+
+static func paint_triangle_area(part: Dictionary, bounds: Rect2i, corner: int, colour: String) -> bool:
+	var area := footprint(part)
+	var overlap := area.intersection(bounds)
+	if not overlap.has_area():
+		return false
+	var shape := triangle_brush_polygon(Rect2(bounds), corner)
+	# Hull placement snaps to whole slots. Classify cells with the exact
+	# grid-span cross product before normalizing for sub-cell polygon clipping.
+	var span := shape[2] - shape[1]
+	var length := span.length()
+	var direction := span / length
+	var edge_x := -span.y
+	var edge_y := span.x
+	var low := minf(0.0, edge_x) + minf(0.0, edge_y)
+	var high := maxf(0.0, edge_x) + maxf(0.0, edge_y)
+	var changed := false
+	var rows := occupied_rows(part)
+	for y in range(overlap.position.y, overlap.end.y):
+		for run: Vector2i in rows.get(y, []):
+			for x in range(maxi(run.x, overlap.position.x), mini(run.y, overlap.end.x)):
+				var cell := Vector2i(x, y)
+				var relative_start := shape[1] - Vector2(cell)
+				var distance := span.cross(-relative_start)
+				if distance + high <= 0.0:
+					continue
+				if distance + low >= 0.0:
+					paint_square(part, area, cell, colour)
+				else:
+					var key := _block_key(cell - area.position)
+					if not part.has(TRIANGLE_PAINTS):
+						part[TRIANGLE_PAINTS] = {}
+					var older: Variant = part[TRIANGLE_PAINTS].get(key)
+					part[TRIANGLE_PAINTS][key] = PAINT_REGIONS.stamp(older, direction, distance / length, colour)
+				changed = true
+	return changed
+
+static func triangle_brush_polygon(rect: Rect2, corner: int) -> PackedVector2Array:
+	var corners := _rect_polygon(rect)
+	return PackedVector2Array([corners[corner], corners[(corner + 1) % 4], corners[posmod(corner - 1, 4)]])
+
+static func _append_painted_tile(result: Array[Dictionary], tile: Variant, rect: Rect2, outline: PackedVector2Array, origin: Vector2, rotation: Transform2D, flip: bool, cell_size: float, base: Color) -> void:
+	for region in PAINT_REGIONS.regions(tile):
+		var vertices := PackedVector2Array()
+		for point: Vector2 in region.polygon:
+			vertices.append(rect.position + point * rect.size)
+		var shade: String = region.colour
+		_append_clipped_tile(result, vertices, outline, origin, rotation, flip, cell_size, base if shade.is_empty() else Color(shade))
 
 # Whole panels share a repeating tile UV grid, including across cutouts and paint.
 static func _hull_tile_surfaces(part: Dictionary, center: Vector2, cell_size: float) -> Array[Dictionary]:
@@ -1493,20 +1889,31 @@ static func _hull_tile_surfaces(part: Dictionary, center: Vector2, cell_size: fl
 	var paint: String = part.get("paint", "")
 	var color := Color(0.70, 0.70, 0.70) if paint.is_empty() else Color(paint)
 	var paints: Dictionary = part.get("cell_paints", {})
-	if shaped and not part.has("cutouts") and paints.is_empty():
+	var triangles: Dictionary = part.get(TRIANGLE_PAINTS, {})
+	if shaped and not part.has("cutouts") and paints.is_empty() and triangles.is_empty():
 		_append_tile_surface(result, outline, tile_origin, rotation, flip, cell_size, color)
 		return result
 	for run in _solid_rects(part, true):
 		var tile_rect := Rect2(tile_origin + Vector2(run.position - origin) * cell_size, Vector2(run.size) * cell_size)
 		_append_tile_rect(result, tile_rect, outline, tile_origin, rotation, flip, cell_size, color)
 	for key: String in paints:
+		if triangles.has(key):
+			continue
 		var axes := key.split(",")
 		var offset := Vector2(int(axes[0]), int(axes[1]))
 		_append_tile_rect(result, Rect2(tile_origin + offset * cell_size, Vector2.ONE * cell_size), outline, tile_origin, rotation, flip, cell_size, Color(paints[key]))
+	for key: String in triangles:
+		var axes := key.split(",")
+		var offset := Vector2(int(axes[0]), int(axes[1]))
+		var rect := Rect2(tile_origin + offset * cell_size, Vector2.ONE * cell_size)
+		var base := Color(paints[key]) if paints.has(key) else color
+		_append_painted_tile(result, triangles[key], rect, outline, tile_origin, rotation, flip, cell_size, base)
 	return result
 
 static func _append_tile_rect(result: Array[Dictionary], rect: Rect2, outline: PackedVector2Array, origin: Vector2, rotation: Transform2D, flip: bool, cell_size: float, color: Color) -> void:
-	var polygon := _rect_polygon(rect)
+	_append_clipped_tile(result, _rect_polygon(rect), outline, origin, rotation, flip, cell_size, color)
+
+static func _append_clipped_tile(result: Array[Dictionary], polygon: PackedVector2Array, outline: PackedVector2Array, origin: Vector2, rotation: Transform2D, flip: bool, cell_size: float, color: Color) -> void:
 	if outline.is_empty():
 		_append_tile_surface(result, polygon, origin, rotation, flip, cell_size, color)
 	else:
@@ -1522,7 +1929,10 @@ static func _append_tile_surface(result: Array[Dictionary], polygon: PackedVecto
 		uv.append(coord + Vector2.ONE * 0.5)
 	result.append({"vertices":polygon, "uv":uv, "color":color})
 
-static func tiled_hull_mesh(parts: Array, center: Vector2, scale_factor: float = 1.0) -> ArrayMesh:
+static func tiled_hull_mesh(parts: Array, center: Vector2, scale_factor: float = 1.0, panel_seed := -1, panel_style: int = HULL_PANELS.Style.STAGGERED) -> ArrayMesh:
+	if panel_seed < 0:
+		panel_seed = HULL_PANELS.design_seed(parts)
+		panel_style = HULL_PANELS.design_style(parts)
 	var vertices := PackedVector2Array()
 	var uvs := PackedVector2Array()
 	var colors := PackedColorArray()
@@ -1533,7 +1943,12 @@ static func tiled_hull_mesh(parts: Array, center: Vector2, scale_factor: float =
 		for surface in _hull_tile_surfaces(part, (part_position(part) - center) * scale_factor, cell_size_for(part) * scale_factor):
 			var first := vertices.size()
 			vertices.append_array(surface.vertices)
-			uvs.append_array(surface.uv)
+			if panel_seed == 0:
+				uvs.append_array(surface.uv)
+			else:
+				# Undo the view transform: the pattern is anchored to the blueprint,
+				# not the bounds, the part's edge, or the camera.
+				uvs.append_array(_panel_uvs(surface.vertices, Vector2.ZERO, center, scale_factor))
 			var count: int = surface.vertices.size()
 			for i in range(count):
 				colors.append(surface.color)
@@ -1552,14 +1967,85 @@ static func tiled_hull_mesh(parts: Array, center: Vector2, scale_factor: float =
 	arrays[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	if panel_seed > 0:
+		mesh.set_meta(&"panel_texture", HULL_PANELS.texture(panel_seed, panel_style))
 	return mesh
 
-static func draw_builder_part(canvas: CanvasItem, part: Dictionary, center: Vector2, scale_factor: float, clip: Rect2, alpha: float = 1.0, glass: Dictionary = {}) -> void:
+static func hull_mesh_texture(mesh: ArrayMesh) -> Texture2D:
+	return mesh.get_meta(&"panel_texture", HULL_TEXTURES.retro_plain)
+
+static func _panel_uvs(vertices: PackedVector2Array, anchor: Vector2, world_anchor: Vector2, scale_factor: float) -> PackedVector2Array:
+	var uvs := PackedVector2Array()
+	var origin := world_anchor + Vector2.ONE * (CELL * 0.5)
+	for vertex in vertices:
+		var point := (vertex - anchor) / scale_factor + origin
+		# Texture rows run along U; map that axis from bow to stern (blueprint Y).
+		uvs.append(Vector2(point.y, point.x) / (FINE_CELL * HULL_PANELS.PERIOD))
+	return uvs
+
+static func draw_builder_part(canvas: CanvasItem, part: Dictionary, center: Vector2, scale_factor: float, clip: Rect2, alpha: float = 1.0, glass: Dictionary = {}, panel_seed := 0, panel_style: int = HULL_PANELS.Style.STAGGERED) -> void:
 	var cell_size := cell_size_for(part) * scale_factor
 	var rect := Rect2(center - Vector2.ONE * cell_size * 0.5, Vector2(footprint(part).size) * cell_size)
 	if is_exterior_structure(part) and part.type not in MAIN_ENGINE_TYPES and not rect.grow(cell_size).intersects(clip):
 		return
-	draw_part(canvas, part, center, scale_factor, alpha, Color.WHITE, 1.0, false, glass)
+	draw_part(canvas, part, center, scale_factor, alpha, Color.WHITE, 1.0, false, glass, panel_seed, panel_style)
+	if part.type in LIGHT_TYPES:
+		draw_light_art(canvas, _light_art(part, center, scale_factor), light_phase(Time.get_ticks_msec() / 1000.0), alpha)
+
+## A blink is on for half of a one-second cycle.
+static func light_phase(seconds: float) -> bool:
+	return fposmod(seconds, 1.0) < 0.5
+
+static func has_blinking_lights(parts: Array) -> bool:
+	return parts.any(func(part: Dictionary) -> bool: return part.type in LIGHT_TYPES and part.get("light_blinks", false))
+
+static func ship_light_art(parts: Array, ship_center: Vector2, scale_factor: float) -> Array[Dictionary]:
+	var lights: Array[Dictionary] = []
+	for part: Dictionary in parts:
+		if part.type in LIGHT_TYPES:
+			lights.append(_light_art(part, (part_position(part) - ship_center) * scale_factor, scale_factor))
+	return lights
+
+static func _light_art(part: Dictionary, center: Vector2, scale_factor: float) -> Dictionary:
+	var cell_size := cell_size_for(part) * scale_factor
+	var polygons := material_polygons(part, center, cell_size)
+	var halos: Array[Rect2] = []
+	for polygon in polygons:
+		var centroid := Vector2.ZERO
+		var bounds := Rect2(polygon[0], Vector2.ZERO)
+		for point in polygon:
+			centroid += point
+			bounds = bounds.expand(point)
+		centroid /= polygon.size()
+		var halo_size := bounds.size + Vector2.ONE * cell_size * 2.0
+		halos.append(Rect2(centroid - halo_size * 0.5, halo_size))
+	return {"faces": polygons, "halos": halos, "colour": Color(part.get("light_colour", DEFAULT_LIGHT_COLOUR)),
+		"blinks": part.get("light_blinks", false)}
+
+static func draw_ship_lights(canvas: CanvasItem, lights: Array, seconds: float) -> void:
+	if lights.is_empty():
+		return
+	var phase := light_phase(seconds)
+	for light in lights:
+		draw_light_art(canvas, light, phase)
+
+static func draw_light_art(canvas: CanvasItem, light: Dictionary, phase: bool, alpha := 1.0) -> void:
+	if light.blinks and not phase:
+		return
+	if light_halo == null:
+		var gradient := Gradient.new()
+		gradient.offsets = PackedFloat32Array([0.0, 0.4, 1.0])
+		gradient.colors = PackedColorArray([Color.WHITE, Color(1, 1, 1, 0.45), Color(1, 1, 1, 0)])
+		light_halo = GradientTexture2D.new()
+		light_halo.gradient = gradient
+		light_halo.fill = GradientTexture2D.FILL_RADIAL
+		light_halo.fill_from = Vector2(0.5, 0.5)
+		light_halo.fill_to = Vector2(1.0, 0.5)
+	var colour: Color = light.colour
+	for rect: Rect2 in light.halos:
+		canvas.draw_texture_rect(light_halo, rect, false, Color(colour, 0.48 * alpha))
+	for polygon: PackedVector2Array in light.faces:
+		canvas.draw_colored_polygon(polygon, Color(colour.lerp(Color.WHITE, 0.18), alpha))
 
 static func _draw_neutral_hull(canvas: CanvasItem, part: Dictionary, center: Vector2, cell_size: float, tint: Color) -> void:
 	var area := footprint(part)
@@ -1567,34 +2053,24 @@ static func _draw_neutral_hull(canvas: CanvasItem, part: Dictionary, center: Vec
 	var angled: bool = part.type == "retro_wedge"
 	var round_hull: bool = part.type == LEGACY_CIRCLE_HULL
 	var outline := hull_polygon(part, center, cell_size) if angled or round_hull else PackedVector2Array()
-	var rotation := Transform2D(-int(part.get("rotation", 0)) * PI / 2.0, Vector2.ZERO)
+	var rotation := Transform2D(-int(part.get("rotation", 0)) * PI / 2.0, Vector2.ZERO) if not angled else Transform2D.IDENTITY
+	var flip: bool = not angled and part.get("flip_x", false)
 	var texture: Texture2D = HULL_TEXTURES.retro_plain
+	var triangles: Dictionary = part.get(TRIANGLE_PAINTS, {})
 	for cell in occupied_cells(part):
 		var tile_origin := center + (Vector2(cell - origin) - Vector2.ONE * 0.5) * cell_size
-		var tile := _rect_polygon(Rect2(tile_origin, Vector2.ONE * cell_size))
-		var sections: Array[PackedVector2Array] = []
-		if angled or (round_hull and not _circle_covers_cell(area, cell)):
-			sections = Geometry2D.intersect_polygons(outline, tile)
+		var rect := Rect2(tile_origin, Vector2.ONE * cell_size)
+		var clip := outline if angled or (round_hull and not _circle_covers_cell(area, cell)) else PackedVector2Array()
+		var key := _block_key(cell - origin)
+		var paint: String = part.get("cell_paints", {}).get(key, part.get("paint", ""))
+		var base := Color(0.70, 0.70, 0.70) if paint.is_empty() else Color(paint)
+		var surfaces: Array[Dictionary] = []
+		if triangles.has(key):
+			_append_painted_tile(surfaces, triangles[key], rect, clip, tile_origin, rotation, flip, cell_size, base)
 		else:
-			sections.append(tile)
-		var paint: String = part.get("cell_paints", {}).get(_block_key(cell - origin), part.get("paint", ""))
-		var color := tint
-		if not paint.is_empty():
-			# The neutral texture supplies only light and shade; paint supplies all hue.
-			color *= Color(paint)
-		else:
-			color *= Color(0.70, 0.70, 0.70)
-		for section in sections:
-			var uv := PackedVector2Array()
-			for vertex in section:
-				var coord := (vertex - tile_origin) / cell_size
-				if not angled:
-					coord = rotation * (coord - Vector2.ONE * 0.5)
-					if part.get("flip_x", false):
-						coord.x = -coord.x
-					coord += Vector2.ONE * 0.5
-				uv.append(coord)
-			canvas.draw_polygon(section, PackedColorArray([color]), uv, texture)
+			_append_tile_rect(surfaces, rect, clip, tile_origin, rotation, flip, cell_size, base)
+		for surface in surfaces:
+			canvas.draw_polygon(surface.vertices, PackedColorArray([surface.color * tint]), surface.uv, texture)
 
 static func _window_rim_key(pane: Dictionary) -> Vector4i:
 	var origin := footprint(pane).position
@@ -1659,6 +2135,20 @@ static func window_render_context(parts: Array) -> Dictionary:
 			previous = event.x
 	return {"area":reflection_area, "rims":rims, "interior":parts.filter(is_interior)}
 
+static func _draw_cargo_bay_face(canvas: CanvasItem, part: Dictionary, patch: PackedVector2Array, origin: Vector2, cell_size: float, tint: Color) -> void:
+	if cargo_bay_texture == null:
+		cargo_bay_texture = CanvasTexture.new()
+		cargo_bay_texture.diffuse_texture = CARGO_TEXTURES.cargo_interior
+		cargo_bay_texture.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	# Each equipment cell keeps a complete set of racks instead of stretching the artwork.
+	var bay_size := cell_size * (HULL_SUBDIVISIONS if part.get("fine_grid", false) else 1)
+	var pose := Transform2D(int(part.get("rotation", 0)) * PI / 2.0, Vector2(-1 if part.get("flip_x", false) else 1, 1), 0.0, Vector2.ZERO)
+	var inverse := pose.affine_inverse()
+	var uv := PackedVector2Array()
+	for vertex in patch:
+		uv.append(inverse * ((vertex - origin) / bay_size - Vector2.ONE * 0.5) + Vector2.ONE * 0.5)
+	canvas.draw_polygon(patch, PackedColorArray([tint]), uv, cargo_bay_texture)
+
 static func _draw_window(canvas: CanvasItem, part: Dictionary, center: Vector2, cell_size: float, tint: Color, context: Dictionary) -> void:
 	if context.is_empty():
 		context = window_render_context([part])
@@ -1681,6 +2171,11 @@ static func _draw_window(canvas: CanvasItem, part: Dictionary, center: Vector2, 
 			if texture == null:
 				continue
 			var rect := Rect2(glass.position + Vector2(module_area.position - area.position) * cell_size, Vector2(module_area.size) * cell_size)
+			if module.type == "cargo_interior":
+				for surface in material_polygons(module, rect.position + Vector2.ONE * cell_size * 0.5, cell_size):
+					for patch in Geometry2D.intersect_polygons(polygon, surface):
+						_draw_cargo_bay_face(canvas, module, patch, rect.position, cell_size, Color(0.55, 0.77, 0.88, 0.9) * tint)
+				continue
 			for patch in Geometry2D.intersect_polygons(polygon, _rect_polygon(rect)):
 				var uv := PackedVector2Array()
 				for vertex in patch:
@@ -1703,7 +2198,12 @@ static func _draw_window(canvas: CanvasItem, part: Dictionary, center: Vector2, 
 			projected.append(center + (point - world_origin) * scale_factor)
 		canvas.draw_multiline(projected, frame_colour, maxf(0.35, cell_size * 0.075), true)
 
-static func draw_part(canvas: CanvasItem, part: Dictionary, center: Vector2, scale_factor: float = 1.0, alpha: float = 1.0, tint: Color = Color.WHITE, navigation_light_level: float = 1.0, separate_turrets: bool = false, window_context: Dictionary = {}) -> void:
+static func draw_part(canvas: CanvasItem, part: Dictionary, center: Vector2, scale_factor: float = 1.0, alpha: float = 1.0, tint: Color = Color.WHITE, navigation_light_level: float = 1.0, separate_turrets: bool = false, window_context: Dictionary = {}, panel_seed := 0, panel_style: int = HULL_PANELS.Style.STAGGERED) -> void:
+	_draw_part_base(canvas, part, center, scale_factor, alpha, tint, navigation_light_level, separate_turrets, window_context, panel_seed, panel_style)
+	if part.has(DECAL_PIXELS.FIELD):
+		draw_decals(canvas, part, center, scale_factor, alpha, tint)
+
+static func _draw_part_base(canvas: CanvasItem, part: Dictionary, center: Vector2, scale_factor: float, alpha: float, tint: Color, navigation_light_level: float, separate_turrets: bool, window_context: Dictionary, panel_seed: int, panel_style: int) -> void:
 	var kind: String = part.type
 	if PRESET_TEXTURES.has(kind):
 		var texture: Texture2D = preset_texture(part)
@@ -1712,14 +2212,25 @@ static func draw_part(canvas: CanvasItem, part: Dictionary, center: Vector2, sca
 		canvas.draw_texture_rect(texture, preset_draw_rect(part, center, scale_factor), false, Color(tint.r, tint.g, tint.b, alpha * tint.a))
 		return
 	var cell_size := cell_size_for(part) * scale_factor
+	if kind in LIGHT_TYPES:
+		for polygon in material_polygons(part, center, cell_size):
+			canvas.draw_colored_polygon(polygon, Color("26303d") * Color(tint, tint.a * alpha))
+		return
 	if kind in WINDOW_TYPES:
 		_draw_window(canvas, part, center, cell_size, Color(tint.r, tint.g, tint.b, alpha * tint.a), window_context)
+		return
+	if kind == "cargo_interior":
+		var origin := center - Vector2.ONE * cell_size * 0.5
+		for surface in material_polygons(part, center, cell_size):
+			_draw_cargo_bay_face(canvas, part, surface, origin, cell_size, Color(tint, tint.a * alpha))
 		return
 	if kind in TILED_HULL_TYPES:
 		var color := Color(tint.r, tint.g, tint.b, alpha * tint.a)
 		if canvas.texture_repeat == CanvasItem.TEXTURE_REPEAT_ENABLED:
+			var texture: Texture2D = HULL_PANELS.texture(panel_seed, panel_style) if panel_seed > 0 else HULL_TEXTURES.retro_plain
 			for surface in _hull_tile_surfaces(part, center, cell_size):
-				canvas.draw_polygon(surface.vertices, PackedColorArray([surface.color * color]), surface.uv, HULL_TEXTURES.retro_plain)
+				var uv: PackedVector2Array = surface.uv if panel_seed == 0 else _panel_uvs(surface.vertices, center, part_position(part), scale_factor)
+				canvas.draw_polygon(surface.vertices, PackedColorArray([surface.color * color]), uv, texture)
 		else:
 			_draw_neutral_hull(canvas, part, center, cell_size, color)
 		return
@@ -1783,10 +2294,10 @@ static func draw_part(canvas: CanvasItem, part: Dictionary, center: Vector2, sca
 			canvas.draw_polygon(corners, PackedColorArray([color]), uv, texture)
 			return
 		var clips := _texture_clips(part, pose)
-		if CARGO_TEXTURES.has(kind) and kind != "retro_cargo" and span != Vector2.ONE:
+		if kind == "cargo_exterior":
 			# Keep the original corner and edge thickness as the center grows.
 			var local_span := span if rotation % 2 == 0 else Vector2(span.y, span.x)
-			var margin := Vector2.ONE * 0.3125 / local_span
+			var margin := Vector2.ONE * 0.3125 / (local_span * (cell_size_for(part) / CELL))
 			var columns := [0.0, margin.x, 1.0 - margin.x, 1.0]
 			var rows := [0.0, margin.y, 1.0 - margin.y, 1.0]
 			var cuts := [0.0, 0.3125, 0.6875, 1.0]

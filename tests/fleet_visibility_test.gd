@@ -19,6 +19,10 @@ func _run() -> void:
 		_ship(Vector2.ZERO), _ship(Vector2(350, 0)), _ship(remote), _ship(remote)]})
 	game._set_simulation_rate(0)
 	game.set_process(false)
+	var starting_zoom: float = game.camera_zoom
+	game._set_camera_zoom(starting_zoom * 10.0)
+	assert(is_equal_approx(game.camera_zoom, starting_zoom * 5.2), "Maximum close-up zoom should be 5.2× the starting zoom")
+	game._set_camera_zoom(starting_zoom)
 	var nearby: Dictionary = game.fleet[1]
 	var lead: Dictionary = game.fleet[2]
 	var wing: Dictionary = game.fleet[3]

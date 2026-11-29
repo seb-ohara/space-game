@@ -38,11 +38,7 @@ func _run() -> void:
 	assert(absf(size.x / hull_length - 8.8 / 169.0) < 0.001)
 	assert(SHORT_BELL.dimensions(size, 0.40, 0.0).y < size.y)
 	assert(SHORT_BELL.dimensions(size, 1.0, 1.0).y > size.y)
-	var modular: Array[Dictionary] = []
-	game._collect_engine_nozzles({"type": "engine", "x": 0, "y": 0, "rotation": 1}, Vector2.ZERO, modular, 2.0)
-	assert(not modular.is_empty())
-	assert((modular[0].nozzle as Transform2D).basis_xform(Vector2.DOWN).is_equal_approx(Vector2.LEFT))
-	assert(is_equal_approx(float(modular[0].bell_size.y), 2.0 * SHORT_BELL.MODULE_LENGTH_FACTOR))
+	_check_main_engine_profile(game)
 
 	var pose := Transform2D(0.35, Vector2(40, 50))
 	var motion := Vector2(20, -25)
@@ -76,3 +72,27 @@ func _run() -> void:
 	game.free()
 	print("Short Bell exhaust checks passed")
 	quit()
+
+func _check_main_engine_profile(game: Node) -> void:
+	var cargo: Array[Dictionary] = []
+	var preset: Dictionary = MODULES.preset_design(MODULES.CARGO_SHIP)[0]
+	game._collect_engine_nozzles(preset, Vector2.ZERO, cargo)
+	assert(cargo.size() == 3)
+	var cargo_fit := MODULES.PRESET_LENGTHS_METERS[MODULES.CARGO_SHIP] * MODULES.WORLD_UNITS_PER_METER / MODULES.preset_texture(preset).get_height()
+	var cargo_mouth := cargo_fit * float(MODULES.CARGO_MAIN_ENGINE.mouth_width)
+	var cargo_bell: Vector2 = cargo[1].bell_size
+
+	for rotation in [0, 1]:
+		var span := Vector2i(8, 4) if rotation == 0 else Vector2i(4, 8)
+		var part := {"type": "engine", "fine_grid": true, "x": 0, "y": 0, "width": span.x, "height": span.y, "rotation": rotation}
+		var modular: Array[Dictionary] = []
+		var scale := 2.0
+		game._collect_engine_nozzles(part, MODULES.part_position(part), modular, scale)
+		assert(modular.size() == 1)
+		var nozzle: Transform2D = modular[0].nozzle
+		var corners := MODULES.engine_vertices(part, Vector2.ZERO, scale)
+		assert(nozzle.origin.is_equal_approx(corners[3].lerp(corners[2], 0.5)))
+		assert(nozzle.y.is_equal_approx(Vector2.DOWN if rotation == 0 else Vector2.LEFT))
+		var mouth := corners[3].distance_to(corners[2])
+		assert((modular[0].bell_size as Vector2).is_equal_approx(cargo_bell * (mouth / cargo_mouth)),
+			"The standard Main Engine should match the cargo bell's width and length relative to its outlet.")

@@ -36,7 +36,7 @@ static func valid(order: Variant, ship_id: String, system_count: int) -> bool:
 	if progress.has("travel_target") and not STATE.valid_point(progress.travel_target):
 		return false
 	match order.type:
-		"move": return STATE.valid_point(order.get("target_position"))
+		"move": return STATE.valid_point(order.get("target_position")) and params.get("group_avoidance", false) is bool
 		"hyperjump":
 			var delay: Variant = params.get("departure_delay", 0.0)
 			return params.get("system") is int and params.system >= 0 and params.system < system_count \

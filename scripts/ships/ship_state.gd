@@ -49,7 +49,7 @@ static func valid(ship: Dictionary, system_count: int) -> bool:
 		return false
 	var cargo: Variant = ship.get("cargo")
 	var nav: Variant = ship.get("navigation")
-	if not cargo is Dictionary or not nav is Dictionary or nav.get("mode") not in MODES:
+	if not cargo is Dictionary or not nav is Dictionary or nav.get("mode") not in MODES or not nav.get("group_avoidance", false) is bool:
 		return false
 	for key in ["iron", "tritium"]:
 		if not cargo.get(key) is int or cargo[key] < 0:

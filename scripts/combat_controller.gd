@@ -49,7 +49,10 @@ func _update_combat(delta: float) -> void:
 		var extra_range = maxf(0.0, hull_clearance - game.ENEMY_MIN_COMBAT_RANGE)
 		var aim = to_player
 		if distance > 0.01:
-			aim = to_player + game.velocity * minf(distance / 800.0, 1.0) * 0.65
+			var lead_speed := 800.0
+			if not enemy.turrets.is_empty() and enemy.turrets[enemy.next_turret].part.turret == "laser":
+				lead_speed = game.LASER_PROJECTILE_SPEED
+			aim = to_player + game.velocity * minf(distance / lead_speed, 1.0) * 0.65
 			enemy.aim_angle = aim.angle()
 			game._steer_other_ship(enemy, aim, delta)
 		var desired_velocity = game._enemy_combat_velocity(enemy, away, distance, extra_range)
@@ -67,7 +70,7 @@ func _update_combat(delta: float) -> void:
 			if part.get("turret", "") == "laser" and game._turret_is_aimed(part, aim_position):
 				var origin = game._turret_world_position(part)
 				var direction = Vector2.from_angle(game._turret_angle(part))
-				game.projectiles.append({"position": origin, "velocity": direction * 800.0, "friendly": true, "damage": game.MODULES.TYPES[part.turret].weapon * game._debug_weapon_factor(part.turret)})
+				game.projectiles.append({"position": origin, "velocity": direction * game.LASER_PROJECTILE_SPEED, "friendly": true, "damage": game.MODULES.TYPES[part.turret].weapon * game._debug_weapon_factor(part.turret)})
 				fired = true
 		if fired:
 			game.player_fire_cooldown = 0.4

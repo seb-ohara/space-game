@@ -70,9 +70,14 @@ func _exercise_flight(rate: int) -> Dictionary:
 	game.rts_move_active = true
 	game.rts_destination = Vector2(2000, 0)
 	await _until(game, 4.5)
-	assert(game.ship_position.x > 300.0 and game.ship_position.x < 520.0)
+	var wing: Dictionary = game.fleet[1]
+	var wing_position: Vector2 = game._ship_local(wing)
+	assert(game.ship_position.x > 300.0 and wing_position.x > 580.0 and game.ship_position.x < wing_position.x,
+		"Hull contact should move the wing without passing through it: %s, %s" % [game.ship_position, wing_position])
 	result.contact = game.ship_position
 	result.contact_velocity = game.velocity
+	result.displaced_wing = wing_position
+	result.wing_velocity = wing.velocity
 
 	_select_rate(game, 0)
 	var frozen_position: Vector2 = game.ship_position

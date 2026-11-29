@@ -20,18 +20,27 @@ func _run() -> void:
 		var crossing: bool = scenario == "crossing"
 		var second_position := Vector2(800, -800) if crossing else Vector2(1600, 0)
 		var second_heading := PI / 2.0 if crossing else PI
-		var game := _start(map, origin, [_ship(Vector2.ZERO), _ship(second_position, second_heading)])
+		var ships := [_ship(Vector2.ZERO), _ship(second_position, second_heading)]
+		if scenario in ["parked", "boost"]:
+			ships.append(_ship(Vector2(0, -600)))
+		var game := _start(map, origin, ships)
 		await physics_frame
 		var wing: Dictionary = game.fleet[1]
 		var target := Vector2(3000, 0)
 		var wing_target := Vector2(800, 1600) if crossing else Vector2(-800, 0)
-		if scenario == "boost":
-			game._set_sustained_boost(true)
-			game._steer_sustained_boost(game._world_to_screen(target))
+		if scenario in ["parked", "boost"]:
+			game.selected_fleet.assign([0, 2])
+			var group_target: Vector2 = game._world_to_screen(target + Vector2(0, -300))
+			if scenario == "boost":
+				game._set_sustained_boost(true)
+				game._steer_sustained_boost(group_target)
+			else:
+				game._rts_issue_order(group_target)
+			# Deselecting the wing must not disable avoidance for the issued command.
+			game.selected_fleet.assign([0])
 		else:
-			assert(game._submit_fleet_order(0, "move", STATE.absolute(game.galaxy_origin, target)))
-		if scenario in ["head-on", "crossing"]:
-			assert(game._submit_fleet_order(1, "move", STATE.absolute(game.galaxy_origin, wing_target)))
+			assert(game._submit_fleet_order(0, "move", STATE.absolute(game.galaxy_origin, target), 0.0, false, false, true))
+			assert(game._submit_fleet_order(1, "move", STATE.absolute(game.galaxy_origin, wing_target), 0.0, false, false, true))
 		var closest := INF
 		for tick in 2100:
 			game._step_flight(STEP)
@@ -46,25 +55,11 @@ func _run() -> void:
 			assert(game._ship_local(wing).distance_to(wing_target) <= 4.0, "%s: wing did not arrive" % scenario)
 		game.free()
 
-	var occupied := Vector2(1300, 0)
-	var game := _start(map, origin, [_ship(Vector2.ZERO), _ship(occupied)])
-	await physics_frame
-	assert(game._submit_fleet_order(0, "move", STATE.absolute(game.galaxy_origin, occupied)))
-	for tick in 500:
-		game._step_flight(STEP)
-	assert(not game.fleet[0].orders.is_empty() and game.velocity.length() < 4.0)
-	assert(game.ship_position.distance_to(occupied) > game.fleet[0].radius + game.fleet[1].radius)
-	assert(game._submit_fleet_order(1, "move", STATE.absolute(game.galaxy_origin, occupied + Vector2(0, 800))))
-	for tick in 900:
-		game._step_flight(STEP)
-		if tick % 30 == 0:
-			await physics_frame
-		if game.fleet[0].orders.is_empty():
-			break
-	assert(game.ship_position.distance_to(occupied) <= 4.0, "Position %s, parked ship %s, velocity %s, detours %s" % [game.ship_position, game._ship_local(game.fleet[1]), game.velocity, game.fleet_detours])
-	game.free()
+	assert(await _check_solo_contact(map, origin, 1.0, false) > await _check_solo_contact(map, origin, 4.0, false),
+		"The lighter hull should pick up more speed from the same collision")
+	assert(await _check_solo_contact(map, origin, 1.0, true) > 0.0)
 
-	game = _start(map, origin, [_ship(Vector2(0, -350)), _ship(Vector2(0, 350)), _ship(Vector2(0, 1000))])
+	var game := _start(map, origin, [_ship(Vector2(0, -350)), _ship(Vector2(0, 350)), _ship(Vector2(0, 1000))])
 	await physics_frame
 	game.selected_fleet.assign([0, 1, 2])
 	game._toggle_sustained_boost()
@@ -129,6 +124,38 @@ func _run() -> void:
 	assert(await _check_occupied_arrival(map, origin))
 	print("Fleet collision avoidance, group boost and staggered hyperjump checks passed")
 	quit()
+
+func _check_solo_contact(map: Dictionary, origin: Vector2, mass_multiplier: float, pilot_is_target: bool) -> float:
+	var start := Vector2(1300, 0)
+	var game := _start(map, origin, [_ship(start), _ship(Vector2.ZERO)] if pilot_is_target else [_ship(Vector2.ZERO), _ship(start)])
+	await physics_frame
+	var mover: Dictionary = game.fleet[1 if pilot_is_target else 0]
+	var target: Dictionary = game.fleet[0 if pilot_is_target else 1]
+	target.fleet_stats.mass *= mass_multiplier
+	if pilot_is_target:
+		assert(game._submit_fleet_order(1, "move", STATE.absolute(game.galaxy_origin, start)))
+	else:
+		game._rts_issue_order(game._world_to_screen(start))
+	# Later selection changes must not turn a solo move into a formation move.
+	game.selected_fleet.assign([0, 1])
+	var impact_speed := 0.0
+	for tick in 600:
+		game._step_flight(STEP)
+		if tick % 30 == 0:
+			await physics_frame
+		assert(not game.fleet_detours.has(mover.id))
+		if target.velocity.x > 1.0:
+			impact_speed = target.velocity.x
+			break
+	assert(impact_speed > 0.0, "Single-ship orders should reach hull contact and transfer momentum")
+	var after_impact: Vector2 = game._ship_local(target)
+	for tick in 120:
+		game._step_flight(STEP)
+		if tick % 30 == 0:
+			await physics_frame
+	assert(game._ship_local(target).x > after_impact.x + impact_speed, "The impacted ship should continue drifting after contact")
+	game.free()
+	return impact_speed
 
 func _check_converging_arrivals(map: Dictionary, origin: Vector2) -> bool:
 	# Both ships can brake in separate slots. Extrapolating the second ship's

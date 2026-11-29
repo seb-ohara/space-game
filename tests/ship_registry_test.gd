@@ -163,22 +163,32 @@ func _exercise_spawned_miner(map: Dictionary, origin: Vector2) -> void:
 	_click(click_position, MOUSE_BUTTON_RIGHT)
 	assert(wing.orders.is_empty() and "Cargo hold is full" in game.order_status_label.text)
 	game.iron = 4
+	game.selected_asteroid = -1
 	_click(click_position, MOUSE_BUTTON_RIGHT)
+	assert(game.selected_asteroid == game.live_rocks[distant_id].index and game.selected_fleet == [1])
 	assert(wing.orders.size() == 1 and wing.orders[0].type == "mine" and wing.orders[0].repeat)
 	assert(wing.orders[0].target_entity_id == distant_id and game.selected_weapon == 1)
 	var order_id: String = wing.orders[0].id
 	game.tritium = 4
 	assert(game._submit_fleet_order(1, "wait", null, 1.0, false, true))
 	var second_target := ""
+	var saw_player_beam := false
 	for tick in range(480):
 		game._step_flight(STEP)
+		if game.mining and not saw_player_beam:
+			game._redraw_flight()
+			assert(game.mining_effects.beams.size() == 1)
+			assert(game.mining_effects.beams[0].rock.id == distant_id)
+			saw_player_beam = true
 		if wing.orders[0].type == "wait":
 			break
 		assert(wing.orders[0].id == order_id)
 		if wing.orders[0].target_entity_id != distant_id:
 			second_target = wing.orders[0].target_entity_id
 			assert(wing.orders[0].progress.mined >= 1)
-	assert(second_target == second_id and game.depleted_ore[distant_id] == 0)
+	assert(saw_player_beam and second_target == second_id and game.depleted_ore[distant_id] == 0)
+	game._redraw_flight()
+	assert(game.mining_effects.beams.is_empty())
 	assert(game.iron == 8 and game.iron == wing.cargo.iron)
 	assert(wing.last_order.id == order_id and wing.last_order.state == "completed")
 	assert("Mined 4 iron" in wing.last_order.reason and wing.orders[0].type == "wait")
