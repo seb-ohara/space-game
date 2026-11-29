@@ -134,7 +134,7 @@ func _handle_pointer_action(event: InputEvent) -> void:
 		game.firing = false
 		drag_trigger = event
 	elif order or queue:
-		var system_index: int = game._system_at_screen(position)
+		var system_index: int = game._system_at_screen(position) if game.debug_sandbox else -1
 		if system_index >= 0:
 			game._show_hyperjump_context(system_index, position)
 		elif game.hyperjump_time < 0.0:

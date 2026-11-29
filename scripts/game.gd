@@ -75,7 +75,14 @@ const BOOST_TRAVEL_ACCELERATION := 6200.0
 const HYPERJUMP_COLOR := Color("9ee9ff")
 const HYPERJUMP_TRAVEL_SPEED := 382500.0
 const HYPERJUMP_ACCELERATION_SECONDS := 8.0
-const FLEET_JUMP_INTERVAL := 0.5
+const FLEET_JUMP_INTERVAL := 1.0
+const JUMP_ROUTE_SECONDS := 0.85
+const JUMP_DRIVE_SECONDS := 1.0
+const JUMP_PREP_SECONDS := JUMP_ROUTE_SECONDS + JUMP_DRIVE_SECONDS
+const JUMP_MIN_TRANSIT_SECONDS := 1.15
+const JUMP_MAX_TRANSIT_SECONDS := 4.65
+const MAP_JUMP_MAX_VISUAL_RATE := 2.0
+const GALAXY_MAP := preload("res://scripts/galaxy_map.gd")
 const JUMP_FINAL_APPROACH_RANGE := 600.0
 const EXHAUST_PARTICLE_MIN_ZOOM := 0.12
 const EXHAUST_PARTICLE_LIMIT := 1600
@@ -152,6 +159,7 @@ const FLEET_ORDER_PANEL := preload("res://scripts/fleet_order_panel.gd")
 var order_controller := SHIP_ORDER_CONTROLLER.new()
 var active_order_hold := false
 var autonomous_mining_target := false
+var flight_hud_layer: CanvasLayer
 var flight_hud_panel: PanelContainer
 var flight_telemetry_panel: PanelContainer
 var credits_label: Label
@@ -214,6 +222,8 @@ var sustained_boost_direction := Vector2.ZERO
 var boost_destination_active := false
 var boost_destination := Vector2.ZERO
 var boost_decelerating := false
+var galaxy_map: GALAXY_MAP
+var map_travel := {}
 var hyperjump_context_button: Button
 var hyperjump_context_anchor := Vector2.ZERO
 var hyperjump_context_destination := -1
@@ -490,9 +500,9 @@ func _start_flight(galaxy: Dictionary, contents: Dictionary, state: Dictionary, 
 	_select_fleet_ship(active_fleet_index)
 	camera_ship_index = active_fleet_index
 	_ensure_ship_cache()
+	_load_asteroids_near_ship()
 	_sync_fleet_colliders()
 	_set_camera_zoom(_ship_framing_zoom(CAMERA_START_SHIP_SCREEN_FRACTION))
-	_load_asteroids_near_ship()
 	starfield_camera_center = _camera_center()
 	if _enemy_waves_enabled():
 		_spawn_enemy_wave()
@@ -615,9 +625,10 @@ func _create_flight_visuals() -> void:
 	# Keep the world and ship layers behind the game's foreground drawing.
 	world_background = _add_draw_layer(self, _draw_background)
 	world_background.show_behind_parent = true
-	galaxy_cloud = preload("res://scripts/galaxy_cloud.gd").new()
-	galaxy_cloud.configure(solar_system.galaxy)
-	world_background.add_child(galaxy_cloud)
+	if debug_sandbox:
+		galaxy_cloud = preload("res://scripts/galaxy_cloud.gd").new()
+		galaxy_cloud.configure(solar_system.galaxy)
+		world_background.add_child(galaxy_cloud)
 	world_background.add_child(solar_system)
 	asteroid_visuals = Node2D.new()
 	world_background.add_child(asteroid_visuals)
@@ -689,8 +700,9 @@ func _redraw_flight() -> void:
 	var camera_center := _camera_center()
 	var view := Rect2(camera_center - viewport_size * 0.5 / camera_zoom, viewport_size / camera_zoom)
 	var visible_world := view.grow(220.0)
-	var cloud_zoom := camera_zoom * GALAXY.separation_for(solar_system.galaxy.generator_version)
-	galaxy_cloud.show_cloud(camera, 1.0 - smoothstep(70.0, 600.0, cloud_zoom), 1.16, galaxy_origin[0], galaxy_origin[1])
+	if is_instance_valid(galaxy_cloud):
+		var cloud_zoom := camera_zoom * GALAXY.separation_for(solar_system.galaxy.generator_version)
+		galaxy_cloud.show_cloud(camera, 1.0 - smoothstep(70.0, 600.0, cloud_zoom), 1.16, galaxy_origin[0], galaxy_origin[1])
 	solar_system.update_view(elapsed, camera, _camera_center(), viewport_size * 0.5, view)
 	asteroid_visuals.transform = Transform2D(0.0, zoom, 0.0, viewport_size * 0.5)
 	asteroid_effects.transform = camera
@@ -728,7 +740,7 @@ func _redraw_flight() -> void:
 		var screen_position := _fleet_screen_position(index, camera_anchor)
 		var size: Vector2 = parked.bounds_size
 		var margin := float(parked.radius) * camera_zoom + FLEET_VISUAL_MARGIN
-		if size.y * camera_zoom <= FLEET_HULL_MIN_PIXELS or not viewport.grow(margin).has_point(screen_position):
+		if size.y * camera_zoom <= FLEET_HULL_MIN_PIXELS or not viewport.grow(margin).has_point(screen_position) or not _ship_in_active_zone(parked):
 			_remove_fleet_view(parked.id)
 			continue
 		if not fleet_views.has(parked.id):
@@ -775,7 +787,9 @@ func _world_transform() -> Transform2D:
 func _camera_anchor() -> PackedFloat64Array:
 	if not camera_following:
 		return camera_galaxy_position
-	return SHIP_STATE.absolute(galaxy_origin, ship_position) if camera_ship_index == active_fleet_index else fleet[camera_ship_index].galaxy_position
+	if camera_ship_index == active_fleet_index or not _ship_in_active_zone(fleet[camera_ship_index]):
+		return SHIP_STATE.absolute(galaxy_origin, ship_position)
+	return fleet[camera_ship_index].galaxy_position
 
 func _camera_center() -> Vector2:
 	return SHIP_STATE.relative(_camera_anchor(), galaxy_origin)
@@ -860,6 +874,8 @@ func _fit_chart(size: Vector2, bounds: Rect2) -> float:
 	return minf(size.x / bounds.size.x, size.y / bounds.size.y)
 
 func _minimum_camera_zoom() -> float:
+	if solar_system.active_zone >= 0:
+		return minf(get_viewport_rect().size.x, get_viewport_rect().size.y) / (solar_system.zone_radius * 2.2)
 	return _fit_chart(get_viewport_rect().size, solar_system.world_bounds) * 0.9 * DISTANT_MAP_ZOOM_FACTOR
 
 func _distant_system_icon_opacity() -> float:
@@ -878,7 +894,17 @@ func _set_camera_zoom(value: float) -> void:
 	camera_zoom = clampf(value, _minimum_camera_zoom(), _maximum_camera_zoom())
 	camera_zoom_target = camera_zoom
 
+func _clamp_to_active_zone(point: Vector2) -> Vector2:
+	if solar_system.active_zone < 0:
+		return point
+	var center := solar_system.system_centers[solar_system.active_zone]
+	var offset := point - center
+	return center + offset.limit_length(solar_system.zone_radius) if offset.length_squared() > solar_system.zone_radius * solar_system.zone_radius else point
+
 func _offset_camera(anchor: PackedFloat64Array, offset: Vector2) -> void:
+	if solar_system.active_zone >= 0:
+		var local := SHIP_STATE.relative(anchor, galaxy_origin) + offset
+		offset += _clamp_to_active_zone(local) - local
 	camera_galaxy_position = SHIP_STATE.point(clampf(anchor[0] + offset.x, 0.0, world_size.x),
 		clampf(anchor[1] + offset.y, 0.0, world_size.y))
 
@@ -895,22 +921,25 @@ func _process(_delta: float) -> void:
 	play_time += real_delta
 	# Cap camera/audio catch-up independently of the play-time counter.
 	var presentation_delta := minf(real_delta, 0.1)
-	if not _simulation_menu_open():
-		if not manual_flight and (not is_instance_valid(fleet_dialog) or not fleet_dialog.visible):
+	_update_galaxy_map_travel(presentation_delta)
+	var map_open := _galaxy_map_open()
+	var menu_open := _simulation_menu_open()
+	if not menu_open:
+		if not map_open and not manual_flight and (not is_instance_valid(fleet_dialog) or not fleet_dialog.visible):
 			var pan := Vector2(
 				KEY_BINDINGS.strength("camera_pan_right") - KEY_BINDINGS.strength("camera_pan_left"),
 				KEY_BINDINGS.strength("camera_pan_down") - KEY_BINDINGS.strength("camera_pan_up")).limit_length()
 			if pan != Vector2.ZERO:
 				_pan_camera(pan * CAMERA_PAN_SPEED * presentation_delta)
 				_queue_flight_redraw()
-		if not simulation_clock.paused and has_flight_controls and not cached_engines.is_empty():
+		if not map_open and not simulation_clock.paused and has_flight_controls and not cached_engines.is_empty():
 			engine_audio.update_mix(engine_flame, engine_overdrive, _sustained_boost_active(), presentation_delta)
 		if not simulation_clock.paused and now - rate_sample_usec >= 1250000:
 			achieved_rate = (elapsed - rate_sample_seconds) * 1000000.0 / float(now - rate_sample_usec)
 			rate_sample_usec = now
 			rate_sample_seconds = elapsed
 			calendar_dirty = true
-	if camera_zoom != camera_zoom_target:
+	if not map_open and camera_zoom != camera_zoom_target:
 		var previous_zoom := camera_zoom
 		var zoom_blend := 1.0 - exp(-20.0 * presentation_delta)
 		camera_zoom = previous_zoom * pow(camera_zoom_target / previous_zoom, zoom_blend)
@@ -920,7 +949,7 @@ func _process(_delta: float) -> void:
 			var offset := camera_zoom_focus - get_viewport_rect().size * 0.5
 			_offset_camera(camera_galaxy_position, offset * (1.0 / previous_zoom - 1.0 / camera_zoom))
 		_queue_flight_redraw()
-	if calendar_dirty:
+	if not map_open and calendar_dirty:
 		_refresh_simulation_controls()
 	if is_instance_valid(fleet_dialog) and fleet_dialog.visible:
 		if fleet_order_list_dirty:
@@ -930,12 +959,13 @@ func _process(_delta: float) -> void:
 			_refresh_fleet_order_details()
 	if order_status_label.visible and order_target_request.is_empty() and now >= order_notice_until_usec:
 		order_status_label.hide()
-	if flight_redraw_pending and not is_instance_valid(hangar_layer):
-		if simulation_clock.paused and not _simulation_menu_open():
+	if not map_open and flight_redraw_pending and not is_instance_valid(hangar_layer):
+		if simulation_clock.paused and not menu_open:
 			_maybe_rebase_world()
 		flight_redraw_pending = false
 		_redraw_flight()
-	mining_effects.update_audio(not simulation_clock.paused and not _simulation_menu_open())
+	if not map_open:
+		mining_effects.update_audio(not simulation_clock.paused and not menu_open)
 
 func _visible_world(_camera: Transform2D) -> Rect2:
 	var view_size := get_viewport_rect().size / camera_zoom
@@ -998,14 +1028,20 @@ func _toggle_flight_mode() -> void:
 	_queue_flight_redraw()
 
 func _manual_controls_available() -> bool:
-	return manual_flight and not _simulation_menu_open() and (not is_instance_valid(fleet_dialog) or not fleet_dialog.visible) \
+	return manual_flight and not _galaxy_map_open() and not _simulation_menu_open() and (not is_instance_valid(fleet_dialog) or not fleet_dialog.visible) \
 		and not _combat_locked() and not radial_menu_open and not camera_dragging and order_target_request.is_empty()
 
 func _create_top_controls() -> void:
 	var layer := CanvasLayer.new()
+	flight_hud_layer = layer
 	add_child(layer)
 	_create_left_flight_hud(layer)
 	_create_right_flight_hud(layer)
+	if not debug_sandbox:
+		galaxy_map = GALAXY_MAP.new()
+		galaxy_map.jump_requested.connect(_jump_from_galaxy_map)
+		add_child(galaxy_map)
+		galaxy_map.visibility_changed.connect(_on_galaxy_map_visibility_changed)
 	hyperjump_context_button = Button.new()
 	hyperjump_context_button.text = "Initiate Hyper Jump"
 	hyperjump_context_button.visible = false
@@ -1721,6 +1757,8 @@ func _resolve_order_rock(id: String) -> Dictionary:
 			var site := sites[index]
 			var candidate := _asteroid_site_id(system, index, site)
 			if candidate == id:
+				if order_rocks.size() >= 256:
+					order_rocks.erase(order_rocks.keys()[0])
 				order_rocks[id] = {"galaxy_position": SHIP_STATE.point(site.position.x, site.position.y),
 					"radius": site.radius, "max_iron": ASTEROID_FACTORY.ore_capacity(site.radius, site.ore)}
 				break
@@ -1889,7 +1927,7 @@ func _sync_fleet_colliders() -> void:
 		var ship: Dictionary = fleet[index]
 		var has_body := fleet_colliders.has(ship.id)
 		var limit := FLEET_COLLIDER_EXIT_RANGE if has_body else FLEET_COLLIDER_RANGE
-		var needed := index != active_fleet_index and ship_position.distance_squared_to(_ship_local(ship)) <= limit * limit
+		var needed := index != active_fleet_index and ship_position.distance_squared_to(_ship_local(ship)) <= limit * limit and _ship_in_active_zone(ship)
 		if needed and not has_body:
 			_create_fleet_collider(ship)
 		elif has_body and not needed:
@@ -2056,8 +2094,8 @@ func _switch_fleet_control(index: int) -> void:
 	_ensure_ship_cache()
 	player_fleet_body.position = ship_position
 	player_fleet_body.rotation = heading + PI / 2.0
-	_sync_fleet_colliders()
 	_load_asteroids_near_ship()
+	_sync_fleet_colliders()
 	if is_instance_valid(fleet_dialog):
 		_refresh_fleet_designs()
 		_refresh_fleet_list()
@@ -2099,8 +2137,11 @@ func _set_sustained_boost(enabled: bool, direction := Vector2.ZERO) -> void:
 	firing = false
 	_queue_flight_redraw()
 
-func _fleet_command_selection() -> Array[int]:
-	return selected_fleet.duplicate()
+func _fleet_command_selection(local_only := true) -> Array[int]:
+	if not local_only or debug_sandbox:
+		return selected_fleet.duplicate()
+	return selected_fleet.filter(func(index: int) -> bool:
+		return index == active_fleet_index or (_ship_in_active_zone(fleet[index]) and fleet[index].navigation.mode != "jump"))
 
 func _can_fleet_boost(index: int) -> bool:
 	var ship: Dictionary = fleet[index]
@@ -2153,7 +2194,7 @@ func _steer_sustained_boost(screen_position: Vector2) -> void:
 	for slot in indices.size():
 		var index := indices[slot]
 		var ship: Dictionary = fleet[index]
-		var target := positions[slot] + translation
+		var target := _clamp_to_active_zone(positions[slot] + translation)
 		fleet_detours.erase(ship.id)
 		if index == active_fleet_index:
 			active_group_avoidance = indices.size() > 1
@@ -2286,9 +2327,127 @@ func _initiate_context_hyperjump() -> void:
 	elif not candidates.is_empty():
 		_execute_fleet_hyperjump(candidates, destination)
 
-func _fleet_jump_candidates(destination: int) -> Array[Dictionary]:
+func _galaxy_map_open() -> bool:
+	return is_instance_valid(galaxy_map) and galaxy_map.visible
+
+func _on_galaxy_map_visibility_changed() -> void:
+	var show_flight := not _galaxy_map_open()
+	# Only suspend presentation behind the opaque chart. Physics and order ticks stay enabled.
+	visible = show_flight
+	flight_hud_layer.visible = show_flight
+	if show_flight:
+		_queue_flight_redraw()
+	else:
+		engine_audio.silence()
+		heritage_gun_audio.stop()
+		mining_effects.update_audio(false)
+
+func _toggle_galaxy_map() -> void:
+	if _galaxy_map_open():
+		galaxy_map.hide()
+		return
+	game_input.stop_manual_fire()
+	game_input.drag_trigger = null
+	_clear_combat_control()
+	radial_menu_open = false
+	rts_dragging = false
+	camera_dragging = false
+	map_travel.clear()
+	galaxy_map.open(solar_system.galaxy, asteroid_system, _estimate_map_jump, solar_system.system_contents)
+
+func _estimate_map_jump(destination: int) -> Dictionary:
+	var candidates := _fleet_jump_candidates(destination, true)
+	if candidates.is_empty():
+		return {}
+	var longest := 0.0
+	var target: Vector2 = solar_system.systems[destination].center
+	for candidate in candidates:
+		var source: Vector2 = solar_system.systems[candidate.source].center
+		longest = maxf(longest, _zone_jump_duration(source.distance_to(target)))
+	return {"count": candidates.size(), "seconds": longest + FLEET_JUMP_INTERVAL * (candidates.size() - 1)}
+
+func _zone_jump_duration(distance: float) -> float:
+	var distance_scale := GALAXY.separation_for(solar_system.galaxy.generator_version) * 7.0
+	var distance_factor := 1.0 - exp(-maxf(distance, 0.0) / distance_scale)
+	return JUMP_PREP_SECONDS + lerpf(JUMP_MIN_TRANSIT_SECONDS, JUMP_MAX_TRANSIT_SECONDS, distance_factor)
+
+func _jump_phase_text(time: float) -> String:
+	if time < JUMP_ROUTE_SECONDS:
+		return "Calculating jump route"
+	if time < JUMP_PREP_SECONDS:
+		return "Initiating jump drive"
+	return "In hyperspace"
+
+func _jump_from_galaxy_map(destination: int) -> void:
+	if not map_travel.is_empty():
+		return
+	var candidates := _fleet_jump_candidates(destination, true)
+	if candidates.is_empty():
+		galaxy_map.refresh(asteroid_system)
+		return
+	var departures := _execute_fleet_hyperjump(candidates, destination)
+	if departures.is_empty():
+		galaxy_map.refresh(asteroid_system)
+		return
+	# Follow the piloted ship when it belongs to the group, or the first departure otherwise.
+	map_travel = departures[0]
+	for departure in departures:
+		if departure.index == active_fleet_index:
+			map_travel = departure
+			break
+	map_travel.linger = 0.0
+	map_travel.visual_time = 0.0
+	galaxy_map.begin_travel(map_travel.source, destination)
+	_update_galaxy_map_travel(0.0)
+
+func _update_galaxy_map_travel(delta: float) -> void:
+	if map_travel.is_empty():
+		return
+	if not _galaxy_map_open():
+		map_travel.clear()
+		return
+	var ship: Dictionary = fleet[map_travel.index]
+	var finished: bool = ship.last_order.get("id") == map_travel.order_id
+	var arrived: bool = finished and ship.last_order.state == "completed"
+	if not finished and (ship.orders.is_empty() or ship.orders[0].id != map_travel.order_id):
+		map_travel.clear()
+		galaxy_map.hide()
+		return
+	if finished and not arrived:
+		galaxy_map.update_travel(galaxy_map.chart.travel_progress, "Jump cancelled")
+		_linger_on_map_arrival(delta)
+		return
+	var actual: float = map_travel.seconds if arrived else float(ship.navigation.get("time", 0.0)) if ship.navigation.mode == "jump" else map_travel.visual_time
+	# Preserve time to read both phases even at accelerated simulation rates.
+	map_travel.visual_time = minf(actual, float(map_travel.visual_time) + delta * MAP_JUMP_MAX_VISUAL_RATE)
+	var time: float = map_travel.visual_time
+	if arrived and time >= float(map_travel.seconds):
+		galaxy_map.update_travel(1.0, "Arrived")
+		_linger_on_map_arrival(delta)
+		return
+	var progress := (time - JUMP_PREP_SECONDS) / (float(map_travel.seconds) - JUMP_PREP_SECONDS)
+	var charge := clampf((time - JUMP_ROUTE_SECONDS) / JUMP_DRIVE_SECONDS, 0.0, 1.0) if time < JUMP_PREP_SECONDS else 0.0
+	var caption := _jump_phase_text(time)
+	if not finished and ship.orders[0].stage == "waiting":
+		caption = "Waiting for fleet departure"
+	if simulation_clock.paused and not finished:
+		caption = "Jump paused · Close map to resume simulation"
+	galaxy_map.update_travel(progress, caption, charge)
+
+func _linger_on_map_arrival(delta: float) -> void:
+	map_travel.linger += delta
+	if map_travel.linger >= 0.4:
+		map_travel.clear()
+		galaxy_map.hide()
+
+func _fleet_jump_candidates(destination: int, fallback_to_active := false) -> Array[Dictionary]:
 	var candidates: Array[Dictionary] = []
-	for index in _fleet_command_selection():
+	if destination < 0 or destination >= solar_system.systems.size():
+		return candidates
+	var selection := _fleet_command_selection(false)
+	if fallback_to_active and (manual_flight or selection.is_empty()):
+		selection.assign([active_fleet_index])
+	for index in selection:
 		var ship: Dictionary = fleet[index]
 		var piloted := index == active_fleet_index
 		if (hyperjump_time >= 0.0 if piloted else ship.navigation.mode == "jump") or not SHIP_CAPABILITIES.can_perform(ship.fleet_stats, "hyperjump"):
@@ -2299,7 +2458,7 @@ func _fleet_jump_candidates(destination: int) -> Array[Dictionary]:
 			candidates.append({"index": index, "source": source, "position": local, "radius": ship.radius})
 	return candidates
 
-func _execute_fleet_hyperjump(candidates: Array[Dictionary], destination: int) -> void:
+func _execute_fleet_hyperjump(candidates: Array[Dictionary], destination: int) -> Array[Dictionary]:
 	var anchor := solar_system.hyperjump_arrival_coordinates(candidates[0].source, destination)
 	var route := SHIP_STATE.relative(anchor, SHIP_STATE.absolute(galaxy_origin, candidates[0].position)).normalized()
 	var lateral := route.orthogonal() if not route.is_zero_approx() else Vector2.UP
@@ -2318,19 +2477,21 @@ func _execute_fleet_hyperjump(candidates: Array[Dictionary], destination: int) -
 		var difference: Vector2 = a.position - b.position
 		var lead := difference.dot(route)
 		return lead > 0.0 if not is_zero_approx(lead) else a.index < b.index)
-	var sent := 0
+	var departures: Array[Dictionary] = []
 	for candidate in candidates:
 		var index: int = candidate.index
 		if not _submit_fleet_order(index, "hyperjump", destination):
 			continue
 		var order: Dictionary = fleet[index].orders[0]
-		order.parameters.departure_delay = sent * FLEET_JUMP_INTERVAL
+		order.parameters.departure_delay = departures.size() * (0.5 if debug_sandbox else FLEET_JUMP_INTERVAL)
 		var target := SHIP_STATE.absolute(anchor, lateral * (float(candidate.lane) - width * 0.5))
 		order.progress.travel_target = SHIP_STATE.point(clampf(target[0], 0.0, world_size.x), clampf(target[1], 0.0, world_size.y))
 		order.progress.jump_distance = SHIP_STATE.relative(order.progress.travel_target, SHIP_STATE.absolute(galaxy_origin, candidate.position)).length()
-		sent += 1
-	if sent > 1:
-		_show_order_notice("%d ships jumping to %s in sequence." % [sent, solar_system.systems[destination].name])
+		departures.append({"index": index, "source": candidate.source, "order_id": order.id,
+			"seconds": _zone_jump_duration(order.progress.jump_distance)})
+	if departures.size() > 1:
+		_show_order_notice("%d ships jumping to %s in sequence." % [departures.size(), solar_system.systems[destination].name])
+	return departures
 
 func _execute_hyperjump(source: int, destination: int) -> void:
 	if source == destination or not _can_hyperjump() or hyperjump_time >= 0.0:
@@ -2367,12 +2528,55 @@ func _cancel_hyperjump() -> void:
 	_commit_active_ship_state()
 	_queue_flight_redraw()
 
+func _clear_jump_slot(ship: Dictionary, target: PackedFloat64Array, course: float) -> PackedFloat64Array:
+	var lateral := Vector2.from_angle(course).orthogonal()
+	var slot := target
+	# Formation slots are usually empty, but a stationary ship may already be there.
+	for attempt in fleet.size():
+		var shift := 0.0
+		for index in fleet.size():
+			var other: Dictionary = fleet[index]
+			if other.id == ship.id:
+				continue
+			var position := SHIP_STATE.absolute(galaxy_origin, ship_position) if index == active_fleet_index else other.galaxy_position as PackedFloat64Array
+			var offset := SHIP_STATE.relative(position, slot)
+			var clearance := FLEET_AVOIDANCE.clearance(ship.radius, other.radius)
+			if offset.length_squared() < clearance * clearance:
+				shift = maxf(shift, offset.dot(lateral) + clearance + 16.0)
+		if shift <= 0.0:
+			break
+		slot = SHIP_STATE.absolute(slot, lateral * shift)
+	if not ship.orders.is_empty() and ship.orders[0].type == "hyperjump":
+		ship.orders[0].progress.travel_target = slot
+	return slot
+
 func _hyperjump_cruise_speed() -> float:
 	return float(_current_ship().hyperdrive)
 
 func _update_hyperjump(jump_speed: float, jump_acceleration: float, ship_turn_speed: float, delta: float) -> void:
 	hyperjump_time += delta
 	var to_destination := hyperjump_arrival - ship_position
+	if not debug_sandbox:
+		velocity = Vector2.ZERO
+		ship_motion_remainder = Vector2.ZERO
+		angular_velocity = 0.0
+		thrust = 0.0
+		if hyperjump_time >= _zone_jump_duration(hyperjump_distance):
+			heading = to_destination.angle() if not to_destination.is_zero_approx() else heading
+			hyperjump_galaxy_target = _clear_jump_slot(fleet[active_fleet_index], hyperjump_galaxy_target, heading)
+			hyperjump_arrival = SHIP_STATE.relative(hyperjump_galaxy_target, galaxy_origin)
+			ship_position = hyperjump_arrival
+			# Move the origin to the exact target, avoiding a float rounding error on arrival.
+			_rebase_world(hyperjump_arrival)
+			galaxy_origin = hyperjump_galaxy_target.duplicate()
+			solar_system.set_origin(galaxy_origin[0], galaxy_origin[1])
+			ship_position = Vector2.ZERO
+			hyperjump_arrival = Vector2.ZERO
+			hyperjump_time = -1.0
+			hyperjump_arrival_until = elapsed + 3.0
+			_load_asteroids_near_ship(hyperjump_destination)
+			_sync_fleet_colliders()
+		return
 	var distance := to_destination.length()
 	# World positions are single-precision vectors. Allow for their rounding at galaxy scale.
 	var arrival_tolerance := maxf(SHIP_SIMULATION.JUMP_ARRIVAL_RADIUS, maxf(absf(hyperjump_arrival.x), absf(hyperjump_arrival.y)) * 0.00000012)
@@ -3422,11 +3626,27 @@ func _fire_enemy_turret(enemy: Dictionary) -> void:
 func _update_combat(delta: float) -> void:
 	combat_controller._update_combat(delta)
 
-func _load_asteroids_near_ship() -> void:
-	var index := solar_system.nearest_system(ship_position)
+func _ship_in_active_zone(ship: Dictionary) -> bool:
+	if solar_system.active_zone < 0:
+		return true
+	var local := _ship_local(ship)
+	var center := solar_system.system_centers[solar_system.active_zone]
+	return local.distance_squared_to(center) <= pow(solar_system.zone_radius + 32.0, 2.0)
+
+func _load_asteroids_near_ship(destination := -1) -> void:
+	var index := destination if destination >= 0 else solar_system.nearest_system(ship_position)
 	if index == asteroid_system:
 		return
+	if not debug_sandbox:
+		solar_system.activate_zone(index)
+		if asteroid_system >= 0:
+			_unload_zone_effects()
+			camera_ship_index = active_fleet_index
+			camera_following = true
+			_set_camera_zoom(camera_zoom)
 	asteroid_system = index
+	if _galaxy_map_open():
+		galaxy_map.refresh(index)
 	for asteroid in asteroids:
 		var visual: Node2D = asteroid.visual
 		visual.free()
@@ -3445,6 +3665,17 @@ func _load_asteroids_near_ship() -> void:
 		var id := _asteroid_site_id(index, i, site)
 		_add_asteroid(solar_system.local_point(site.position.x, site.position.y), site.radius, site.ore, id,
 			SHIP_STATE.point(site.position.x, site.position.y))
+
+func _unload_zone_effects() -> void:
+	missions.encounter_key = ""
+	_clear_enemies()
+	_clear_combat_control()
+	for effects in [projectiles, rocket_smoke, rocket_blasts, debris, tritium_drops, tritium_pickup_effects,
+			hull_impacts, shield_impacts, exhaust_particles]:
+		effects.clear()
+	for ship_id: String in fleet_views.keys():
+		_remove_fleet_view(ship_id)
+	_reset_player_exhaust()
 
 func _add_asteroid(position: Vector2, radius: float, ore: float, id: String, absolute := PackedFloat64Array()) -> void:
 	var asteroid := ASTEROID_FACTORY.create(position, radius, ore, id, galaxy_seed, depleted_ore)
@@ -3469,7 +3700,7 @@ func _draw_asteroid(asteroid: Dictionary, canvas: CanvasItem) -> void:
 
 func _screen_to_world(point: Vector2, clamp_to_world: bool = true) -> Vector2:
 	var world_position := _camera_center() + (point - get_viewport_rect().size * 0.5) / camera_zoom
-	return world_position.clamp(_world_min(), _world_max()) if clamp_to_world else world_position
+	return _clamp_to_active_zone(world_position).clamp(_world_min(), _world_max()) if clamp_to_world else world_position
 
 func _aim_world_position() -> Vector2:
 	if rts_attack_active:
@@ -3485,6 +3716,8 @@ func _fleet_ship_at_screen(screen_position: Vector2) -> int:
 	for i in range(fleet.size() - 1, -1, -1):
 		var ship: Dictionary = fleet[i]
 		var active := i == active_fleet_index
+		if not active and not _ship_in_active_zone(ship):
+			continue
 		var ship_heading: float = heading if active else float(ship.heading)
 		var dimensions: Vector2 = _ship_size() if active else ship.bounds_size
 		var offset := screen_position - _fleet_screen_position(i, anchor)
@@ -3517,7 +3750,7 @@ func _mining_block_reason(index: int) -> String:
 func _issue_mining_order(rock: int, append: bool) -> void:
 	var accepted := 0
 	var first_problem := ""
-	for index in selected_fleet:
+	for index in _fleet_command_selection():
 		var reason := _mining_block_reason(index)
 		if reason == "":
 			if _submit_fleet_order(index, "mine", asteroids[rock].id, 1.0, true, append):
@@ -3532,7 +3765,8 @@ func _issue_mining_order(rock: int, append: bool) -> void:
 		_show_order_notice("Mining ordered for %d of %d selected ships. %s" % [accepted, selected_fleet.size(), first_problem])
 
 func _rts_issue_order(screen_position: Vector2, append := false) -> void:
-	if selected_fleet.is_empty():
+	var selection := _fleet_command_selection()
+	if selection.is_empty():
 		return
 	var destination := _screen_to_world(screen_position)
 	var target_at := _screen_to_world(screen_position, false)
@@ -3543,11 +3777,11 @@ func _rts_issue_order(screen_position: Vector2, append := false) -> void:
 		_queue_flight_redraw()
 		return
 	var positions: Array[Vector2] = []
-	for index in selected_fleet:
+	for index in selection:
 		positions.append(ship_position if index == active_fleet_index else _ship_local(fleet[index]))
 	var translation := FLEET_AVOIDANCE.formation_translation(positions, destination, _world_min(), _world_max())
-	for slot in selected_fleet.size():
-		var index := selected_fleet[slot]
+	for slot in selection.size():
+		var index := selection[slot]
 		if index == active_fleet_index and not append and not _combat_locked():
 			var previous_enemy := selected_enemy
 			var previous_asteroid := selected_asteroid
@@ -3560,7 +3794,7 @@ func _rts_issue_order(screen_position: Vector2, append := false) -> void:
 				continue
 			selected_enemy = previous_enemy
 			selected_asteroid = previous_asteroid
-		var local_target := positions[slot] + translation
+		var local_target := _clamp_to_active_zone(positions[slot] + translation)
 		_submit_fleet_order(index, "move", SHIP_STATE.absolute(galaxy_origin, local_target), 0.0, false, append, positions.size() > 1)
 
 func _finish_rts_selection(screen_position: Vector2) -> void:
@@ -3571,6 +3805,8 @@ func _finish_rts_selection(screen_position: Vector2) -> void:
 		selected_fleet.clear()
 		var anchor := _camera_anchor()
 		for index in range(fleet.size()):
+			if index != active_fleet_index and not _ship_in_active_zone(fleet[index]):
+				continue
 			var dimensions: Vector2 = _ship_size() if index == active_fleet_index else fleet[index].bounds_size
 			var ship_screen := _fleet_screen_position(index, anchor)
 			var radius := maxf(dimensions.length() * 0.5 * camera_zoom, 12.0)
@@ -3609,6 +3845,17 @@ func _input(event: InputEvent) -> void:
 	# Releases must reach the trigger even if the pointer is now over a control.
 	if KEY_BINDINGS.released_trigger(event, game_input.fire_trigger):
 		game_input.stop_manual_fire()
+		get_viewport().set_input_as_handled()
+		return
+	if _galaxy_map_open():
+		if KEY_BINDINGS.pressed(event, "game_back") or (KEY_BINDINGS.pressed(event, "galaxy_map") \
+			and KEY_BINDINGS.shortcut_allowed(event, get_viewport()) and get_viewport().gui_get_focus_owner() != galaxy_map.search):
+			galaxy_map.hide()
+			get_viewport().set_input_as_handled()
+		return
+	if is_instance_valid(galaxy_map) and not _simulation_menu_open() and (not is_instance_valid(fleet_dialog) or not fleet_dialog.visible) \
+		and KEY_BINDINGS.pressed(event, "galaxy_map") and KEY_BINDINGS.shortcut_allowed(event, get_viewport()):
+		_toggle_galaxy_map()
 		get_viewport().set_input_as_handled()
 		return
 	if _jobs_open():
@@ -3688,7 +3935,8 @@ func _update_mining(delta: float) -> void:
 		machine_gun_active = false
 
 func _unhandled_input(event: InputEvent) -> void:
-	game_input._unhandled_input(event)
+	if not _galaxy_map_open():
+		game_input._unhandled_input(event)
 
 func _player_collision_discs() -> Array[Vector2]:
 	var size := _ship_size()
@@ -3739,11 +3987,25 @@ func _push_player(push: Vector2) -> void:
 	if inward < 0.0:
 		velocity -= direction * inward
 
+func _zone_motion(origin: Vector2, motion: Vector2, system: int) -> Vector2:
+	var center := solar_system.system_centers[system]
+	var offset := origin - center
+	# Old saves can start outside the new zone bounds. Let them fly back in without snapping.
+	var radius := maxf(solar_system.radius_for_zone(system), offset.length())
+	var target := offset + motion
+	return target.limit_length(radius) - offset if target.length_squared() > radius * radius else motion
+
 func _advance_player(delta: float) -> void:
 	var origin := ship_position
 	var motion := velocity * delta
 	if velocity != Vector2.ZERO:
 		motion += ship_motion_remainder
+	if not debug_sandbox and not motion.is_zero_approx():
+		var allowed := _zone_motion(origin, motion, asteroid_system)
+		if not allowed.is_equal_approx(motion):
+			var outward := (origin - solar_system.system_centers[asteroid_system]).normalized()
+			velocity -= outward * maxf(0.0, velocity.dot(outward))
+			motion = allowed
 	var target := origin + motion
 	_move_player_against_fleet(target)
 	ship_motion_remainder = motion - (target - origin) if ship_position == target else Vector2.ZERO
@@ -3865,15 +4127,17 @@ func _resolve_ship_collisions() -> void:
 	var size := _ship_size()
 	var player_radius := minf(size.x * 0.43, size.y * 0.34)
 	var uses_stretched_hull := not cached_hull_shapes.is_empty()
+	var player_present := debug_sandbox or hyperjump_time < 0.0
 	var discs: Array[Vector2] = []
-	if not uses_stretched_hull:
+	if player_present and not uses_stretched_hull:
 		discs = _player_collision_discs()
 	var broad_radius := size.length() * 0.5 if uses_stretched_hull else size.y * 0.5
 	# Rock contacts only move the ship being tested, so each ship can query its own
 	# candidates before the ship–ship contacts at the end of each relaxation pass.
 	for pass_index in range(3):
 		if not asteroids.is_empty():
-			_resolve_player_asteroid_contacts(broad_radius, player_radius, discs, uses_stretched_hull)
+			if player_present:
+				_resolve_player_asteroid_contacts(broad_radius, player_radius, discs, uses_stretched_hull)
 			for enemy in enemies:
 				if enemy.alive:
 					_resolve_enemy_asteroid_contacts(enemy)
@@ -3881,7 +4145,7 @@ func _resolve_ship_collisions() -> void:
 			var enemy: Dictionary = enemies[i]
 			if not enemy.alive:
 				continue
-			if uses_stretched_hull and ship_position.distance_squared_to(enemy.position) < pow(broad_radius + float(enemy.radius), 2):
+			if player_present and uses_stretched_hull and ship_position.distance_squared_to(enemy.position) < pow(broad_radius + float(enemy.radius), 2):
 				var radius := _enemy_hull_radius(enemy, ship_position - (enemy.position as Vector2))
 				var push := _stretched_hull_push(enemy.position, radius)
 				_push_player(push * 0.10)
@@ -4174,8 +4438,9 @@ func _step_flight(delta: float) -> void:
 		_update_direct_flight(steering, speed_limit, ship_acceleration, ship_turn_speed, boosting, delta)
 	if not rts_move_active and not boost_destination_active and hyperjump_time < 0.0:
 		fleet_detours.erase(fleet[active_fleet_index].id)
-	# Keep the ship inside the large play area.
-	_advance_player(delta)
+	# A campaign jump is a zone transition, not a physical sweep from the source.
+	if debug_sandbox or hyperjump_time < 0.0:
+		_advance_player(delta)
 	var world_min := _world_min()
 	var world_max := _world_max()
 	if ship_position.x <= world_min.x or ship_position.x >= world_max.x:
@@ -4197,7 +4462,8 @@ func _step_flight(delta: float) -> void:
 			ship_position = position_before_contact
 			_move_player_against_fleet(corrected_position)
 	_maybe_rebase_world()
-	_load_asteroids_near_ship()
+	if debug_sandbox:
+		_load_asteroids_near_ship()
 	_collect_tritium(delta)
 	_update_debris(delta)
 	_update_player_exhaust(delta)
@@ -4227,7 +4493,7 @@ func _update_owned_fleet(delta: float) -> void:
 			ship.shield = minf(stats.shield, ship.shield + float(stats.shield_recharge) * recharge)
 		var engine_target := _step_parked_navigation(ship, delta)
 		var motion: Vector2 = ship.velocity * delta
-		if fleet_colliders.has(ship.id):
+		if fleet_colliders.has(ship.id) and (debug_sandbox or ship.navigation.mode != "jump"):
 			var collider: Dictionary = fleet_colliders[ship.id]
 			var body: CharacterBody2D = collider.body
 			var local := _ship_local(ship)
@@ -4243,6 +4509,14 @@ func _update_owned_fleet(delta: float) -> void:
 			var flame_rate := ENGINE_IGNITION_RATE if engine_target > float(view.engine_flame) else ENGINE_FADE_RATE
 			view.engine_flame = move_toward(float(view.engine_flame), engine_target, flame_rate * delta)
 		if not motion.is_zero_approx():
+			if not debug_sandbox:
+				var local := _ship_local(ship)
+				var system := solar_system.nearest_system(local)
+				var allowed := _zone_motion(local, motion, system)
+				if not allowed.is_equal_approx(motion):
+					var outward := (local - solar_system.system_centers[system]).normalized()
+					ship.velocity -= outward * maxf(0.0, (ship.velocity as Vector2).dot(outward))
+					motion = allowed
 			SHIP_SIMULATION.integrate(ship, motion, world_size)
 		if fleet_colliders.has(ship.id):
 			fleet_colliders[ship.id].body.position = _ship_local(ship)
@@ -4304,6 +4578,19 @@ func _step_parked_navigation(ship: Dictionary, delta: float) -> float:
 	if nav.mode in ["jump", "boost"]:
 		var jump: bool = nav.mode == "jump"
 		var offset := SHIP_STATE.relative(nav.target, ship.galaxy_position) if nav.has("target") else Vector2.ZERO
+		if jump and not debug_sandbox:
+			nav.time += delta
+			ship.velocity = Vector2.ZERO
+			ship.angular_velocity = 0.0
+			if nav.time >= _zone_jump_duration(nav.distance):
+				if not offset.is_zero_approx():
+					ship.heading = offset.angle()
+				ship.galaxy_position = _clear_jump_slot(ship, nav.target, ship.heading)
+				ship.navigation = {"mode": "idle"}
+				fleet_detours.erase(ship.id)
+				# The ship must not carry its old-zone physics body across the jump.
+				_remove_fleet_collider(ship.id)
+			return 0.0
 		var course := offset.normalized() if nav.has("target") else (nav.direction as Vector2)
 		var distance := offset.length()
 		var arrival_radius := SHIP_SIMULATION.JUMP_ARRIVAL_RADIUS if jump else BOOST_ARRIVAL_RADIUS
@@ -4475,7 +4762,7 @@ func _draw() -> void:
 			var particle_position := center + direction * (8.0 + progress * 28.0)
 			draw_circle(particle_position, 2.5 * alpha, Color(0.94, 0.8, 1.0, alpha))
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	if camera_zoom < MAP_LABEL_ZOOM:
+	if debug_sandbox and camera_zoom < MAP_LABEL_ZOOM:
 		_draw_sector_labels(camera)
 	solar_system.draw_belt_markers(self, camera, get_viewport_rect())
 	if solar_system.has_body_icons():
@@ -4495,6 +4782,8 @@ func _draw() -> void:
 		if index == active_fleet_index:
 			continue
 		var owned_ship: Dictionary = fleet[index]
+		if not _ship_in_active_zone(owned_ship):
+			continue
 		var dimensions: Vector2 = owned_ship.bounds_size
 		var owned_alpha := 1.0 - smoothstep(FLEET_HULL_MIN_PIXELS, FLEET_HULL_FULL_PIXELS, dimensions.y * camera_zoom) if fleet_views.has(owned_ship.id) else 1.0
 		var owned_screen := _fleet_screen_position(index, anchor)
@@ -4505,7 +4794,7 @@ func _draw() -> void:
 	if hyperjump_time < 0.0:
 		if rts_selected:
 			draw_arc(ship_screen, maxf(_ship_size().length() * 0.5 * camera_zoom, 12.0) + 5.0, 0.0, TAU, 48, Color(0.65, 0.82, 0.76, 0.42), 1.25, true)
-		for index in selected_fleet:
+		for index in _fleet_command_selection():
 			if index != active_fleet_index:
 				var owned_ship: Dictionary = fleet[index]
 				var radius := maxf(float(owned_ship.radius) * camera_zoom, 12.0)
@@ -4514,7 +4803,7 @@ func _draw() -> void:
 			var marker := _world_to_screen(rts_destination)
 			draw_line(ship_screen, marker, Color(0.47, 0.94, 0.73, 0.35), 1.25, true)
 			draw_arc(marker, 10.0, 0.0, TAU, 32, Color("79efbb"), 2.0, true)
-		for index in selected_fleet:
+		for index in _fleet_command_selection():
 			if index == active_fleet_index:
 				continue
 			var owned_ship: Dictionary = fleet[index]

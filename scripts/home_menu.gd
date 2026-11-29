@@ -187,7 +187,7 @@ func _start_generation() -> void:
 	var progress_title := _label("Placing stars", 36, TEXT)
 	_label(title, 20, AMBER)
 	var progress := ProgressBar.new()
-	progress.max_value = 2.0 * count
+	progress.max_value = count
 	progress.custom_minimum_size.y = 22.0
 	progress.show_percentage = false
 	column.add_child(progress)
@@ -213,24 +213,8 @@ func _start_generation() -> void:
 		progress_detail.text = "%d / %d stars" % [placed, count]
 		preview.show_progress(data, placed, contents)
 
-	progress_title.text = "Forming systems"
-	var system_label := "system" if count == 1 else "systems"
-	progress_detail.text = "0 / %d %s populated" % [count, system_label]
-	# Limit the simulation work per frame so the largest galaxy still animates and can be cancelled.
-	var formation_batch := clampi(ceili(count / 20.0), 1, 16)
-	var formation_steps := ceili(float(count) / formation_batch)
-	var formation_duration := minf(4.2, 1.55 + count * 0.003)
-	for i in range(0, count, formation_batch):
-		await get_tree().create_timer(formation_duration / formation_steps, true, false, true).timeout
-		if run != generation_run:
-			return
-		var populated := mini(i + formation_batch, count)
-		for index in range(i, populated):
-			contents[index] = GALAXY.form_system(seed_value, data.systems[index], data.generator_version)
-		progress.value = count + populated
-		progress_detail.text = "%d / %d %s populated" % [populated, count, system_label]
-		preview.show_progress(data, count, contents, populated - 1)
-	progress_title.text = "Galaxy ready"
+	progress_title.text = "Galaxy chart ready"
+	progress_detail.text = "Systems load when you enter them."
 	await get_tree().create_timer(0.58, true, false, true).timeout
 	if run == generation_run:
 		new_game_requested.emit(title, data, contents)

@@ -14,6 +14,8 @@ func _run() -> void:
 	var remote: Vector2 = map.systems[1].center - origin
 	var game := FLIGHT.instantiate()
 	root.add_child(game)
+	# Continuous debug flight still permits panning to remote ships.
+	game.debug_sandbox = true
 	game.engine_audio.volume = 0.0
 	game._start_flight(map, {}, {"active_ship": 0, "world_origin": origin, "fleet": [
 		_ship(Vector2.ZERO), _ship(Vector2(350, 0)), _ship(remote), _ship(remote)]})

@@ -89,27 +89,14 @@ func _run() -> void:
 			assert(STATE.relative(order.progress.travel_target, previous).length() > ship.radius * 2.0)
 		arrivals.append(order.progress.travel_target)
 	var starts: Array[int] = []
-	for tick in 62:
+	for tick in 122:
 		game._step_flight(STEP)
 		for ship: Dictionary in game.fleet:
 			if ship.navigation.mode == "jump" and is_equal_approx(float(ship.navigation.time), STEP):
 				starts.append(tick)
-	assert(starts == [0, 30, 60], "Departures must be staggered by 0.5 simulation seconds: %s" % [starts])
-	# Exercise the physical arrival without traversing the entire interstellar leg.
-	var course := STATE.relative(arrivals[0], game.galaxy_origin).normalized()
-	game._rebase_world(STATE.relative(arrivals[0], game.galaxy_origin))
-	for index in game.fleet.size():
-		var ship: Dictionary = game.fleet[index]
-		ship.galaxy_position = STATE.absolute(arrivals[index], -course * 1800.0)
-		ship.velocity = Vector2.ZERO
-		ship.heading = course.angle()
-		ship.angular_velocity = 0.0
-	game.ship_position = game._ship_local(game.fleet[0])
-	game.velocity = Vector2.ZERO
-	game.heading = course.angle()
-	game.angular_velocity = 0.0
-	game.ship_motion_remainder = Vector2.ZERO
-	for tick in 1200:
+	assert(starts == [0, 60, 120], "Departures must be staggered by one simulation second: %s" % [starts])
+	# The staggered transitions finish without flying through interstellar space.
+	for tick in 420:
 		game._step_flight(STEP)
 		if tick % 30 == 0:
 			await physics_frame
@@ -118,7 +105,7 @@ func _run() -> void:
 	for index in game.fleet.size():
 		var ship: Dictionary = game.fleet[index]
 		assert(ship.last_order.get("state") == "completed")
-		assert(STATE.relative(ship.galaxy_position, arrivals[index]).length() <= 4.0)
+		assert(STATE.relative(ship.galaxy_position, arrivals[index]).length() <= 4.0, "Ship %d arrived %s away from its slot" % [index, STATE.relative(ship.galaxy_position, arrivals[index])])
 	game.free()
 	assert(await _check_converging_arrivals(map, origin))
 	assert(await _check_occupied_arrival(map, origin))
@@ -160,7 +147,7 @@ func _check_solo_contact(map: Dictionary, origin: Vector2, mass_multiplier: floa
 func _check_converging_arrivals(map: Dictionary, origin: Vector2) -> bool:
 	# Both ships can brake in separate slots. Extrapolating the second ship's
 	# velocity past its slot makes the first ship react to a phantom collision.
-	var game := _start(map, origin, [_ship(Vector2(-325, 0)), _ship(Vector2(0, -500), PI / 2.0)])
+	var game := _start(map, origin, [_ship(Vector2(-325, 0)), _ship(Vector2(0, -500), PI / 2.0)], true)
 	await physics_frame
 	var first: Dictionary = game.fleet[0]
 	var second: Dictionary = game.fleet[1]
@@ -194,7 +181,7 @@ func _check_converging_arrivals(map: Dictionary, origin: Vector2) -> bool:
 	return true
 
 func _check_occupied_arrival(map: Dictionary, origin: Vector2) -> bool:
-	var game := _start(map, origin, [_ship(Vector2(-520, 0)), _ship(Vector2.ZERO)])
+	var game := _start(map, origin, [_ship(Vector2(-520, 0)), _ship(Vector2.ZERO)], true)
 	await physics_frame
 	var first: Dictionary = game.fleet[0]
 	var second: Dictionary = game.fleet[1]
@@ -220,9 +207,10 @@ func _check_occupied_arrival(map: Dictionary, origin: Vector2) -> bool:
 	game.free()
 	return true
 
-func _start(map: Dictionary, origin: Vector2, ships: Array) -> Node:
+func _start(map: Dictionary, origin: Vector2, ships: Array, continuous_flight := false) -> Node:
 	var game := FLIGHT.instantiate()
 	root.add_child(game)
+	game.debug_sandbox = continuous_flight
 	game.engine_audio.volume = 0.0
 	game._start_flight(map, {}, {"active_ship": 0, "world_origin": origin, "fleet": ships})
 	game.set_physics_process(false)

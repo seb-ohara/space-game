@@ -15,16 +15,19 @@ func _init() -> void:
 	hide()
 
 func configure(data: Dictionary) -> void:
-	configured = int(data.get("generator_version", 0)) in [GALAXY.CLOUD_VERSION, GALAXY.WIDE_VERSION, GALAXY.VERSION]
+	configured = int(data.get("generator_version", 0)) in [GALAXY.SPIRAL_VERSION, GALAXY.CLOUD_VERSION, GALAXY.WIDE_VERSION, GALAXY.VERSION]
 	if not configured:
 		hide()
 		return
 	var shape: Dictionary = data.spiral
 	galaxy_scale = shape.scale
 	galaxy_center = (data.world_size as Vector2) * 0.5
-	atmosphere.set_shader_parameter("lane_scale", minf(1.0, 3.6 / int(shape.arms)) if GALAXY.is_wide_version(data.generator_version) else 1.0)
-	for key in ["rotation", "phase", "winding", "arms"]:
-		atmosphere.set_shader_parameter(key, shape[key])
+	var arm_count := int(shape.get("arms", 2))
+	atmosphere.set_shader_parameter("lane_scale", minf(1.0, 3.6 / arm_count) if GALAXY.is_wide_version(data.generator_version) else 1.0)
+	atmosphere.set_shader_parameter("rotation", shape.rotation)
+	atmosphere.set_shader_parameter("winding", shape.winding)
+	atmosphere.set_shader_parameter("phase", shape.get("phase", 0.0))
+	atmosphere.set_shader_parameter("arms", arm_count)
 
 func show_cloud(camera: Transform2D, opacity: float, growth := 1.16, origin_x := 0.0, origin_y := 0.0) -> void:
 	visible = configured and opacity > 0.001

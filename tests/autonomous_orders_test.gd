@@ -109,12 +109,7 @@ func _exercise(rate: int) -> void:
 	var jump: Dictionary = pilot.orders[0].progress
 	var target: PackedFloat64Array = jump.travel_target
 	assert(STATE.relative(target, pilot.galaxy_position).length() > 1500.0)
-	# Put the fixture near its arrival only after observing real off-screen jump progress.
-	pilot.galaxy_position = STATE.absolute(target, Vector2(-500.0, 0.0))
-	pilot.heading = 0.0
-	pilot.angular_velocity = 0.0
-	pilot.velocity = Vector2.ZERO
-	await _until(game, func(): return pilot.orders.is_empty(), 6.0)
+	await _until(game, func(): return pilot.orders.is_empty(), 7.0)
 	assert(pilot.last_order.state == "completed" and STATE.relative(target, pilot.galaxy_position).length() <= 4.0)
 
 	assert(game._submit_fleet_order(0, "wait", null, 0.1, true))
