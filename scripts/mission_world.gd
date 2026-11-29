@@ -33,7 +33,7 @@ func refresh() -> void:
 	board.refresh(game.galaxy_seed, game.solar_system.systems, _system(), _available_ore)
 
 func _system() -> int:
-	return game.solar_system.nearest_system(game.ship_position)
+	return game.asteroid_system
 
 func system_name(index: int) -> String:
 	return game.solar_system.systems[index].name
@@ -79,7 +79,7 @@ func _near(system: int, region: int, radius: float) -> bool:
 	return game.ship_position.distance_squared_to(_local(site(system, region))) <= radius * radius
 
 func _at_contact(system: int, region: int) -> bool:
-	return game.hyperjump_time < 0.0 and _near(system, region, VISIT_RANGE)
+	return system == _system() and game.hyperjump_time < 0.0 and _near(system, region, VISIT_RANGE)
 
 func _survey_point(job: Dictionary, region: int) -> PackedFloat64Array:
 	var anchor := site(job.target, region)
@@ -272,7 +272,7 @@ func _spawn(system: int, region: int, bounty: Dictionary, index: int, center: Ve
 		actor.pirate_index = index
 	elif region == RAIDER:
 		actor.raider_system = system
-	game._add_enemy_visual(actor, parts, bounds, 1.0)
+	game._add_enemy_visual(actor, game._prepare_enemy_art(parts, bounds, 1.0))
 
 func abandon(id: int) -> void:
 	var job := board.abandon(id)

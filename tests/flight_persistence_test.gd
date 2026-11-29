@@ -76,7 +76,7 @@ func _run() -> void:
 	game.heading = game.ship_position.direction_to(game.hyperjump_arrival).angle()
 	for tick in range(30):
 		game._physics_process(STEP)
-	assert(game.ship_position != position_before and game.velocity.length() > 0.0)
+	assert(game.ship_position == position_before and game.velocity == Vector2.ZERO and game.asteroid_system == 0)
 	assert(is_equal_approx(game.elapsed, 30.5) and game.play_time == 120.0)
 	assert(game.player_shield == 20.0 and is_equal_approx(game.player_shield_delay, 1.5))
 	game._set_simulation_rate(5)
@@ -117,7 +117,7 @@ func _run() -> void:
 	assert(restored.elapsed == saved.clock.seconds and restored.ship_position == game.ship_position)
 	restored._set_simulation_rate(5)
 	restored._physics_process(STEP / 5.0)
-	assert(restored.ship_position != game.ship_position and restored.hyperjump_time > jump.time)
+	assert(restored.ship_position == game.ship_position and restored.hyperjump_time > jump.time, "%s vs %s, jump %s vs %s" % [restored.ship_position, game.ship_position, restored.hyperjump_time, jump.time])
 	assert(is_equal_approx(restored.elapsed, saved.clock.seconds + STEP))
 	restored._set_simulation_rate(0)
 

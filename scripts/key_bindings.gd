@@ -8,6 +8,7 @@ const BUILDER := "Ship Builder"
 const MODIFIERS := [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META]
 const ACTIONS := {
 	"game_back": ["Menu / back / cancel", GENERAL, [{"key": KEY_ESCAPE}]],
+	"galaxy_map": ["Galaxy map", FLIGHT, [{"key": KEY_M}]],
 	"flight_toggle_manual": ["Switch manual flight / fleet command", FLIGHT, [{"key": KEY_C}]],
 	"boost_recenter": ["Recenter camera (alternate)", FLIGHT, [{"key": KEY_SPACE}]],
 	"recenter": ["Recenter camera", FLIGHT, [{"key": KEY_F}]],

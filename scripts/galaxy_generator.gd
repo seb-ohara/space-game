@@ -161,6 +161,16 @@ static func _star(index: int, star_name: String, center: Vector2, rng: RandomNum
 		"color": Color("a2ddff") if blue else Color("ffd292"),
 	}
 
+static func planet_name(system_name: String, orbit_index: int) -> String:
+	# Stable names in orbital order, shared by flight and the galaxy chart.
+	var remaining := orbit_index + 1
+	var ordinal := ""
+	for entry in [[10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]]:
+		while remaining >= entry[0]:
+			ordinal += entry[1]
+			remaining -= entry[0]
+	return "%s %s" % [system_name, ordinal]
+
 static func starter_offset(version: int) -> Vector2:
 	return Vector2.from_angle(STARTER_PHASE) * STARTER_ORBIT * orbit_scale_for(version) + STARTER_OFFSET
 

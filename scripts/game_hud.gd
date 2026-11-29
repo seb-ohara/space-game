@@ -56,7 +56,7 @@ func _draw_hud(size: Vector2) -> void:
 	var marker_area := map_rect.grow(-4.0)
 	game.solar_system.draw_minimap(game, chart, map_rect, game.elapsed)
 	for i in range(game.fleet.size()):
-		if i != game.active_fleet_index:
+		if i != game.active_fleet_index and game._ship_in_active_zone(game.fleet[i]):
 			var point := chart * (game._ship_local(game.fleet[i]) as Vector2)
 			if marker_area.has_point(point):
 				game.draw_circle(point, 3.0, Color("87e5bf"))
@@ -85,10 +85,11 @@ func _draw_hud(size: Vector2) -> void:
 	if show_wave:
 		game.draw_string(font, wave_banner.position + Vector2(10.0, 43.0), wave_status, HORIZONTAL_ALIGNMENT_CENTER, 220.0, 11, Color("91aebe"))
 	if game.hyperjump_time >= 0.0 or game.elapsed < game.hyperjump_arrival_until:
-		var nearby_system = game.solar_system.nearest_system(game.ship_position)
+		var nearby_system: int = game.asteroid_system
 		var navigation_text = "Arrived in %s" % game.solar_system.systems[nearby_system].name
 		if game.hyperjump_time >= 0.0:
-			navigation_text = "Hyperjump to %s" % game.solar_system.systems[game.hyperjump_destination].name
+			var destination: String = game.solar_system.systems[game.hyperjump_destination].name
+			navigation_text = "Hyperjump to %s" % destination if game.debug_sandbox else "%s · %s" % [game._jump_phase_text(game.hyperjump_time), destination]
 		var navigation_banner := _center_banner(size, Vector2(340.0, 38.0), maxf(92.0, wave_banner.end.y + 14.0))
 		game.draw_rect(navigation_banner, Color("102434"))
 		game.draw_string(font, navigation_banner.position + Vector2(0.0, 25.0), navigation_text, HORIZONTAL_ALIGNMENT_CENTER, navigation_banner.size.x, 16, game.HYPERJUMP_COLOR)
@@ -104,6 +105,8 @@ func _draw_hud(size: Vector2) -> void:
 	if game.hyperjump_time < 0.0:
 		var order_label: String = game.KEY_BINDINGS.label("flight_order").to_upper()
 		var navigation_hint := order_label + " TO ISSUE ORDERS"
+		if not game.debug_sandbox:
+			navigation_hint += "  ·  %s GALAXY MAP" % game.KEY_BINDINGS.label("galaxy_map").to_upper()
 		if game.sustained_boost_enabled:
 			navigation_hint = "BOOST  ·  " + order_label + (" TO CHANGE DESTINATION" if game.boost_destination_active else " A DESTINATION")
 		var show_pilot_hint: bool = game.manual_flight and not game._combat_locked()

@@ -9,8 +9,8 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
-	var map_rect := HUD.MINIMAP_RECT
 	var camera_view := Vector2(1200, 800)
+	var map_rect := HUD.minimap_rect(camera_view)
 	var ship := Vector2(300, -500)
 	var chart := HUD._minimap_chart(map_rect, camera_view, ship)
 	assert((chart * ship).is_equal_approx(map_rect.get_center()))

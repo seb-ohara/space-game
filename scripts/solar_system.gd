@@ -45,6 +45,9 @@ var galaxy: Dictionary
 var systems: Array[Dictionary]
 var world_bounds: Rect2
 var contents_by_system := {}
+var active_zone := -1
+var zone_radius := 0.0
+var zone_radii := {}
 var visible_orbiters := {}
 var stars := {}
 var star_layer := Node2D.new()
@@ -77,7 +80,7 @@ func set_orbit_rates(clock: float, planets: float, moons: float) -> void:
 func configure(data: Dictionary, formed_systems: Dictionary) -> void:
 	galaxy = data
 	systems = data.systems
-	contents_by_system = formed_systems
+	contents_by_system = formed_systems.duplicate()
 	minimap_orbiters.clear()
 	set_origin(0.0, 0.0)
 
@@ -98,10 +101,45 @@ func set_origin(x: float, y: float) -> void:
 func local_point(x: float, y: float) -> Vector2:
 	return Vector2(x - origin_x, y - origin_y)
 
+func activate_zone(index: int) -> void:
+	if active_zone == index:
+		return
+	var contents := system_contents(index)
+	contents_by_system.clear()
+	contents_by_system[index] = contents
+	active_zone = index
+	zone_radius = radius_for_zone(index)
+	for star: ColorRect in stars.values():
+		star.free()
+	stars.clear()
+	for orbiters: Array in visible_orbiters.values():
+		for orbiter: Orbiter in orbiters:
+			orbiter.track.free()
+			orbiter.visual.free()
+	visible_orbiters.clear()
+	minimap_orbiters.clear()
+	minimap_rect = Rect2()
+
+func radius_for_zone(index: int) -> float:
+	if zone_radii.has(index):
+		return zone_radii[index]
+	var radius := (GALAXY.MAX_DISC_RADIUS + 220000.0) * GALAXY.orbit_scale_for(galaxy.generator_version)
+	var center: Vector2 = systems[index].center
+	for other in systems.size():
+		if other != index:
+			radius = minf(radius, center.distance_to(systems[other].center) * 0.49)
+	zone_radii[index] = radius
+	return radius
+
 func system_contents(index: int) -> Dictionary:
-	if not contents_by_system.has(index):
-		contents_by_system[index] = GALAXY.form_system(galaxy.seed, systems[index], galaxy.generator_version)
-	return contents_by_system[index]
+	if contents_by_system.has(index):
+		return contents_by_system[index]
+	var contents := GALAXY.form_system(galaxy.seed, systems[index], galaxy.generator_version)
+	# Background orders may query deterministic data but do not retain full systems.
+	# The unrestricted debug renderer still uses its legacy on-demand cache.
+	if active_zone < 0 or index == active_zone:
+		contents_by_system[index] = contents
+	return contents
 
 func starting_position() -> Vector2:
 	if GALAXY.is_wide_version(galaxy.generator_version):
@@ -154,12 +192,12 @@ func _create_orbiter(definition: Dictionary, parent: Orbiter, with_visuals: bool
 
 func _build_system_orbiters(index: int, with_visuals: bool = true) -> Array[Orbiter]:
 	var orbiters: Array[Orbiter] = []
-	var system_name := str(systems[index].name).to_upper()
+	var system_name := str(systems[index].name)
 	var planets: Array = system_contents(index).planets
 	for planet_index in planets.size():
 		var definition: Dictionary = planets[planet_index]
 		var planet := _create_orbiter(definition, null, with_visuals)
-		planet.label = "%s %s" % [system_name, _roman(planet_index + 1)]
+		planet.label = GALAXY.planet_name(system_name, planet_index).to_upper()
 		orbiters.append(planet)
 		var moons: Array = definition.moons
 		for moon_index in moons.size():
@@ -172,17 +210,6 @@ func _build_system_orbiters(index: int, with_visuals: bool = true) -> Array[Orbi
 	for orbiter in orbiters:
 		orbiter.icon_orbit = icon_orbit
 	return orbiters
-
-static func _roman(value: int) -> String:
-	var values := [10, 9, 5, 4, 1]
-	var symbols := ["X", "IX", "V", "IV", "I"]
-	var text := ""
-	var remaining := value
-	for index in values.size():
-		while remaining >= values[index]:
-			text += symbols[index]
-			remaining -= values[index]
-	return text
 
 static func _moon_suffix(index: int) -> String:
 	if index < 26:
@@ -198,7 +225,7 @@ func update_view(clock: float, camera: Transform2D, camera_center: Vector2, scre
 	if not render_stars and not render_tracks and not render_bodies and stars.is_empty() and visible_orbiters.is_empty():
 		return
 	var orbit_view := visible_world.grow((GALAXY.MAX_DISC_RADIUS + 100000.0) * GALAXY.orbit_scale_for(galaxy.generator_version))
-	for index in systems.size():
+	for index: int in range(systems.size()) if active_zone < 0 else [active_zone]:
 		var center := system_centers[index]
 		var show_star := render_stars and orbit_view.has_point(center)
 		if show_star:
@@ -237,6 +264,8 @@ func update_view(clock: float, camera: Transform2D, camera_center: Vector2, scre
 			_update_icon(orbiter, zoom)
 
 func nearest_system(point: Vector2) -> int:
+	if active_zone >= 0 and point.distance_squared_to(system_centers[active_zone]) <= zone_radius * zone_radius:
+		return active_zone
 	if point == last_lookup:
 		return last_nearest
 	var closest := 0
@@ -301,7 +330,7 @@ func _update_minimap_stars(chart: Transform2D, map_rect: Rect2, dot_cloud: bool)
 	minimap_colors.clear()
 	minimap_system_indices.clear()
 	var marker_area := map_rect.grow(-2.0)
-	for index in systems.size():
+	for index: int in range(systems.size()) if active_zone < 0 else [active_zone]:
 		var point := chart * system_centers[index]
 		if not marker_area.has_point(point):
 			continue
@@ -319,7 +348,7 @@ func _minimap_bodies(canvas: CanvasItem, chart: Transform2D, map_rect: Rect2, cl
 	for index in minimap_orbiters.keys():
 		if not system_area.has_point(chart * system_centers[index]):
 			minimap_orbiters.erase(index)
-	for index in systems.size():
+	for index: int in range(systems.size()) if active_zone < 0 else [active_zone]:
 		var star_center := system_centers[index]
 		if not system_area.has_point(chart * star_center):
 			continue
